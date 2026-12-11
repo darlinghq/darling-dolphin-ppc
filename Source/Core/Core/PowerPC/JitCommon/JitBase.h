@@ -241,14 +241,6 @@ public:
     m_ppc_state.fast_block_map = GetBlockCache()->GetFastBlockMapFallback();
   }
 
-  // Stores this context's dispatcher pointers in its PowerPCState, where the emitted dispatcher and
-  // isync read them. Called by every poll, after the host's calls: those may replace the state.
-  void PublishDispatchPointers()
-  {
-    m_ppc_state.pending_invalidations = &m_invalidations.Flag();
-    m_ppc_state.fast_block_map = GetBlockCache()->GetFastBlockMapFallback();
-  }
-
   // True if other threads queued invalidations since the last drain. The poll of a dispatcher, the
   // downcount refill and isync: plan section 3 (isync needs an acquire fence before it).
   bool HasPendingInvalidations() const { return m_invalidations.Pending(); }

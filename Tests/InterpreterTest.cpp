@@ -40,7 +40,6 @@
 #ifdef _M_X86_64
 #include "Core/PowerPC/Jit64/Jit.h"
 #endif
-#include "Core/PowerPC/JitCommon/JitBase.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "PPCEncoding.h"
