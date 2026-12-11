@@ -922,8 +922,13 @@ std::optional<size_t> JitArm64::SetEmitterStateToFreeCodeRegion()
   const auto free_far_0 = m_free_ranges_far_0.by_size_begin();
   const auto free_far_1 = m_free_ranges_far_1.by_size_begin();
 
-  const size_t free_near_1_size = free_near_1.to() - free_near_1.from();
-  const size_t free_far_1_size = free_far_1.to() - free_far_1.from();
+  // A region that a block filled exactly has no free range left
+  const auto size_of = [](const auto& ranges, const auto& it) -> size_t {
+    return it == ranges.by_size_end() ? 0 : it.to() - it.from();
+  };
+
+  const size_t free_near_1_size = size_of(m_free_ranges_near_1, free_near_1);
+  const size_t free_far_1_size = size_of(m_free_ranges_far_1, free_far_1);
   const size_t free_1_smallest_size = std::min(free_near_1_size, free_far_1_size);
 
   if (free_1_smallest_size >= 1024 * 1024)
@@ -934,8 +939,8 @@ std::optional<size_t> JitArm64::SetEmitterStateToFreeCodeRegion()
     return std::make_optional(1);
   }
 
-  const size_t free_near_0_size = free_near_0.to() - free_near_0.from();
-  const size_t free_far_0_size = free_far_0.to() - free_far_0.from();
+  const size_t free_near_0_size = size_of(m_free_ranges_near_0, free_near_0);
+  const size_t free_far_0_size = size_of(m_free_ranges_far_0, free_far_0);
   const size_t free_0_smallest_size = std::min(free_near_0_size, free_far_0_size);
 
   if (free_0_smallest_size == 0 && free_1_smallest_size == 0)

@@ -5,6 +5,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 #include "Core/PowerPC/CodeProtection.h"
@@ -81,6 +84,9 @@ public:
   // What the core has translated so far, and how much of it verifies its code (CodeProtection.h);
   // all 0 for the interpreter
   TranslationCounts GetTranslationCounts() const;
+
+  // The free bytes of each code region of the core, by name; empty for the interpreter
+  std::vector<std::pair<std::string_view, size_t>> GetFreeCodeBytes() const;
 
   // The host that system calls and exceptions go to; a nested run may use another (see
   // Interpreter::Run).

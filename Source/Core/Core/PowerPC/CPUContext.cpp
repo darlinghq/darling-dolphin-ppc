@@ -164,6 +164,17 @@ TranslationCounts CPUContext::GetTranslationCounts() const
   return m_jit_core ? m_jit_core->GetTranslationCounts() : TranslationCounts{};
 }
 
+std::vector<std::pair<std::string_view, size_t>> CPUContext::GetFreeCodeBytes() const
+{
+  std::vector<std::pair<std::string_view, size_t>> regions;
+  if (m_jit_core)
+  {
+    for (const auto& [name, stats] : m_jit_core->GetMemoryStats())
+      regions.emplace_back(name, stats.first);
+  }
+  return regions;
+}
+
 void CPUContext::ClearCache()
 {
   if (m_jit_core)

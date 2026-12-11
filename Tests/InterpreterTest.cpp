@@ -2092,6 +2092,84 @@ ChildResult RunInChild(void (*function)())
   return result;
 }
 
+#ifdef _M_ARM_64
+// Counts system calls and stops the run at the last of `limit`; at each one, notes the code
+// regions of the JIT that have no free byte left
+class CountHost final : public PowerPC::Host
+{
+public:
+  void SystemCall(PowerPC::PowerPCState& ppc_state, u32 inst) override
+  {
+    for (const auto& [name, free_bytes] : context->GetFreeCodeBytes())
+    {
+      bool& full = name.substr(0, 4) == "near" ? near_full : far_full;
+      if (free_bytes != 0 || full)
+        continue;
+      // At once: the run may crash in the block that follows
+      std::fprintf(stderr, "%s full, code space size %zu\n", name.data(), code_size);
+      full = true;
+    }
+    if (++syscalls == limit)
+      context->Stop();
+  }
+  void Exception(PowerPC::PowerPCState& ppc_state) override {}
+  u64 TimeBase() override { return 0; }
+
+  PowerPC::CPUContext* context = nullptr;
+  int syscalls = 0;
+  int limit = 0;
+  size_t code_size = 0;
+  bool near_full = false;
+  bool far_full = false;
+};
+
+// Many identical blocks fill the code regions: when a block ends exactly at the end of a region,
+// that region has no free range left, and the next block must go to another one (or clear the
+// cache) instead of reading the empty range. The sweep moves the region ends by 4 bytes per step,
+// and the sweep ends once a near and a far region were seen full (the block sizes, which vary with
+// the address space layout, decide which of them are). The child reports each to stderr as it sees
+// it, and the parent requires one: a change to the emitted code that no longer fills a region
+// exactly must fail the test, not pass it.
+void FillRegionsExactly()
+{
+  constexpr int BLOCKS = 3000;
+  bool near_full = false, far_full = false;
+  for (size_t size = 128 * 1024; size < 128 * 1024 + 256 * 16 && !(near_full && far_full);
+       size += 16)
+  {
+    Machine m(MEMORY_SIZE, CODE, size);
+    for (u32 i = 0; i < u32(BLOCKS); i++)
+    {
+      m.mmu.Write<u32>(isync(), CODE + i * 8);
+      m.mmu.Write<u32>(SC, CODE + i * 8 + 4);
+    }
+    CountHost host;
+    host.context = &m.context;
+    host.limit = BLOCKS;
+    host.code_size = size;
+    m.state.pc = CODE;
+    m.context.Run(host, 100000);
+    if (host.syscalls != BLOCKS)
+      std::abort();
+    near_full |= host.near_full;
+    far_full |= host.far_full;
+  }
+}
+
+// The JIT that translates at once is the one with regions
+void TestFullCodeRegion()
+{
+  if (g_core != PowerPC::CoreType::JIT || g_interpreted_hits != 0)
+    return;
+  const ChildResult result = RunInChild(FillRegionsExactly);
+  CHECK_EQ(result.signal, 0);
+  const bool filled = result.output.find(" full, code space size ") != std::string::npos;
+  if (!filled)
+    std::fputs(result.output.c_str(), stdout);
+  CHECK_EQ(filled, true);
+}
+#endif
+
 // What a host does in TimeBase, which a block-based core calls from inside a block (mftb)
 enum class TimeBaseAction
 {
@@ -3265,6 +3343,9 @@ int main()
       {"NestedSharedBlock", TestNestedSharedBlock},
       {"NestedRunStack", TestNestedRunStack},
       {"TinyCodeSpace", TestTinyCodeSpace},
+#ifdef _M_ARM_64
+      {"FullCodeRegion", TestFullCodeRegion},
+#endif
       {"SignalStack", TestSignalStack},
       {"ClearCacheInNestedRun", TestClearCacheInNestedRun},
       {"FaultAfterNestedRun", TestFaultAfterNestedRun},
