@@ -318,6 +318,9 @@ protected:
   FakeLKExit(u32 exit_address_after_return,
              Arm64Gen::ARM64Reg exit_address_after_return_reg = Arm64Gen::ARM64Reg::INVALID_REG);
   void WriteBLRExit(Arm64Gen::ARM64Reg dest);
+  void WriteIndirectExit(Arm64Gen::ARM64Reg dest);
+  // What the miss of an indirect exit calls when the exit's slot has changed target too often
+  static void SilenceIndirectExit(JitArm64& jit, IndirectSlot* slot);
 
   void GetCRFieldBit(int field, int bit, Arm64Gen::ARM64Reg out);
   // This assumes that all bits except for bit 0 (LSB) are set to 0. But if bits_1_to_31_are_set

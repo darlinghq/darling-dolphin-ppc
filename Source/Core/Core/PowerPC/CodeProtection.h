@@ -28,5 +28,7 @@ struct TranslationCounts
   u64 blocks = 0;
   u64 verified_blocks = 0;
   u64 cache_clears = 0;
+  // Indirect branch exits that stopped using their target cache (JitBaseBlockCache)
+  u64 megamorphic_exits = 0;
 };
 }  // namespace PowerPC

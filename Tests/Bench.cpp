@@ -57,6 +57,8 @@ struct Kernel
   u64 (*iterations)(u64 n);
   // Words outside the kernel's loop: the function the call and icbi loops run, at FUNCTION
   std::vector<u32> function;
+  // The function page is reported writable, which makes the blocks that run it verify their code
+  bool function_writable = true;
 };
 
 // sum, rotate, compare, branch: 5 instructions per iteration
@@ -157,6 +159,52 @@ Kernel IsyncLoop()
           [](u64 n) { return 4 + 8 * n; },
           [](u64 n) { return n; },
           {}};
+}
+
+// mtctr; bctrl to a two-instruction function that returns with blr, so that neither the call nor
+// the return is inlined into the loop: 7 instructions per iteration
+Kernel IndirectCallLoop()
+{
+  return {"icall",
+          {li(7, FUNCTION), mtspr(SPR_CTR, 7), BCTRL, addi(3, 3, -1), cmpwi(0, 3, 0), bne(-16), SC},
+          6,
+          [](u64 n) { return 1 + 7 * n; },
+          [](u64 n) { return n; },
+          {addi(4, 4, 1), BLR},
+          false};
+}
+
+// A function that calls itself RECURSION_DEPTH times and returns through blr at each level: every
+// call site and every return is a different block exit, 8 * 11 + 3 instructions per call
+constexpr u32 RECURSION_DEPTH = 8;
+Kernel RecursionLoop()
+{
+  return {"recur",
+          {li(1, 0x7800), ori(5, 3, 0), li(3, RECURSION_DEPTH), bl(s32(FUNCTION - (CODE + 3 * 4))),
+           addi(5, 5, -1), cmpwi(0, 5, 0), bne(-16), SC},
+          7,
+          [](u64 n) { return 2 + n * (11 * RECURSION_DEPTH + 8); },
+          [](u64 n) { return std::max<u64>(1, n / 8); },
+          {cmpwi(0, 3, 0), beq(36), mfspr(0, SPR_LR), stwu(1, -16, 1), stw(0, 20, 1),
+           addi(3, 3, -1), bl(-24), lwz(0, 20, 1), addi(1, 1, 16), mtspr(SPR_LR, 0), BLR},
+          false};
+}
+
+// One bctrl site that cycles through four functions of a table, as a virtual call does: 9
+// instructions per iteration
+Kernel VtableLoop()
+{
+  constexpr u32 TABLE = 0x3200;
+  return {"vcall",
+          {li(8, TABLE), li(10, FUNCTION), stw(10, 0, 8), li(10, FUNCTION + 8), stw(10, 4, 8),
+           li(10, FUNCTION + 16), stw(10, 8, 8), li(10, FUNCTION + 24), stw(10, 12, 8),
+           rlwinm(9, 3, 2, 28, 29), lwzx(10, 8, 9), mtspr(SPR_CTR, 10), BCTRL, addi(3, 3, -1),
+           cmpwi(0, 3, 0), bne(-24), SC},
+          16,
+          [](u64 n) { return 9 + 9 * n; },
+          [](u64 n) { return n; },
+          {addi(4, 4, 1), BLR, addi(4, 4, 2), BLR, addi(4, 4, 3), BLR, addi(4, 4, 4), BLR},
+          false};
 }
 
 class BenchHost final : public PowerPC::Host
@@ -361,7 +409,10 @@ void ReportPages(const Kernel& kernel, bool read_only)
 {
   PowerPC::ProtectCode(CODE, 0x1000, read_only ? PROT_READ | PROT_EXEC : PROT_NONE);
   if (!kernel.function.empty())
-    PowerPC::ProtectCode(FUNCTION, 0x1000, read_only ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_NONE);
+  {
+    const int writable = kernel.function_writable ? PROT_WRITE : 0;
+    PowerPC::ProtectCode(FUNCTION, 0x1000, read_only ? PROT_READ | PROT_EXEC | writable : PROT_NONE);
+  }
 }
 }  // namespace
 
@@ -420,7 +471,8 @@ int main(int argc, char** argv)
 
   const std::vector<Kernel> kernels = {IntegerLoop(), CopyLoop(), CallLoop(),
                                        FloatLoop(),   FloatSingleLoop(), FloatConvLoop(),
-                                       IcbiLoop(),    IsyncLoop()};
+                                       IcbiLoop(),    IsyncLoop(),       IndirectCallLoop(),
+                                       RecursionLoop(), VtableLoop()};
   std::printf("%-6s %-12s %-9s %12s %10s %9s %8s %8s %9s\n", "kernel", "core", "mode",
               "guest insns", "time ms", "MIPS", "speedup", "blocks", "verified");
   const auto is_selected = [&](const Kernel& kernel) {

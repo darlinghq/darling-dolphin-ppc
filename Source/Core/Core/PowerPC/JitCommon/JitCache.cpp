@@ -352,8 +352,52 @@ void JitBaseBlockCache::UnlinkBlock(const JitBlock& block)
   }
 }
 
+IndirectSlot* JitBaseBlockCache::AllocateIndirectSlot(JitBlock& block)
+{
+  if (m_free_indirect_slots.empty())
+  {
+    IndirectSlot* chunk =
+        m_indirect_slot_chunks.emplace_back(std::make_unique<IndirectSlot[]>(INDIRECT_SLOTS_PER_CHUNK))
+            .get();
+    for (size_t i = INDIRECT_SLOTS_PER_CHUNK; i > 0; i--)
+      m_free_indirect_slots.push_back(&chunk[i - 1]);
+  }
+  IndirectSlot* slot = m_free_indirect_slots.back();
+  m_free_indirect_slots.pop_back();
+  *slot = {};
+  block.indirectSlots.push_back(slot);
+  return slot;
+}
+
+void JitBaseBlockCache::ReleaseIndirectSlots(JitBlock& block)
+{
+  for (IndirectSlot* slot : block.indirectSlots)
+    slot->exit = nullptr;
+  m_free_indirect_slots.insert(m_free_indirect_slots.end(), block.indirectSlots.begin(),
+                               block.indirectSlots.end());
+  block.indirectSlots.clear();
+}
+
+void JitBaseBlockCache::ChangeIndirectEpoch()
+{
+  m_indirect_epoch += INDIRECT_EPOCH_STEP;
+  if (m_indirect_epoch != 0)
+    return;
+
+  // The epoch wrapped: a slot filled 2^32 changes ago would match again
+  for (const auto& chunk : m_indirect_slot_chunks)
+  {
+    for (size_t i = 0; i < INDIRECT_SLOTS_PER_CHUNK; i++)
+      chunk[i].key = 0;
+  }
+  m_indirect_epoch = INDIRECT_EPOCH_STEP;
+}
+
 void JitBaseBlockCache::DestroyBlock(JitBlock& block)
 {
+  ChangeIndirectEpoch();
+  ReleaseIndirectSlots(block);
+
   if (m_fast_block_map_fallback[block.fast_block_map_index] == &block)
     m_fast_block_map_fallback[block.fast_block_map_index] = nullptr;
 

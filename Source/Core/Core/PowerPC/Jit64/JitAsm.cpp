@@ -208,6 +208,67 @@ void Jit64AsmRoutineManager::ResetStack(X64CodeBlock& emitter)
 
 void Jit64AsmRoutineManager::GenerateCommon()
 {
+  // Jit64::WriteIndirectExit's miss: RSCRATCH is the exit's slot and pc the target. When the
+  // target's block is in the fast block map, the slot remembers it and the jump is made; otherwise
+  // this is dispatcher_no_check, which drains the invalidations that other threads queued and finds
+  // or translates the block.
+  indirect_miss = AlignCode4();
+  {
+    MOV(64, R(R8), R(RSCRATCH));
+    MOV(64, R(RSCRATCH), PPCSTATE(pending_invalidations));
+    CMP(8, MatR(RSCRATCH), Imm8(0));
+    FixupBranch pending = J_CC(CC_NE, Jump::Near);
+
+    MOV(32, R(RSCRATCH), PPCSTATE(pc));
+    MOV(32, R(R9), R(RSCRATCH));
+    MOV(32, R(RSCRATCH_EXTRA), R(RSCRATCH));
+    AND(32, R(RSCRATCH), Imm32(JitBaseBlockCache::FAST_BLOCK_MAP_FALLBACK_MASK << 2));
+    MOV(64, R(RSCRATCH2), PPCSTATE(fast_block_map));
+    MOV(64, R(RSCRATCH), MComplex(RSCRATCH2, RSCRATCH, SCALE_2, 0));
+    TEST(64, R(RSCRATCH), R(RSCRATCH));
+    FixupBranch not_found = J_CC(CC_Z, Jump::Near);
+
+    MOV(32, R(RSCRATCH2), PPCSTATE(feature_flags));
+    SHL(64, R(RSCRATCH_EXTRA), Imm8(32));
+    OR(64, R(RSCRATCH2), R(RSCRATCH_EXTRA));
+    CMP(64, R(RSCRATCH2),
+        MDisp(RSCRATCH, static_cast<s32>(offsetof(JitBlockData, feature_flags))));
+    FixupBranch state_mismatch = J_CC(CC_NE, Jump::Near);
+
+    MOV(64, R(RSCRATCH2), ImmPtr(m_jit.GetBlockCache()->GetIndirectEpoch()));
+    MOV(64, R(RSCRATCH2), MatR(RSCRATCH2));
+
+    // A slot that holds a target of this epoch and misses has seen the target change
+    MOV(64, R(RSCRATCH_EXTRA), MatR(R8));
+    XOR(64, R(RSCRATCH_EXTRA), R(RSCRATCH2));
+    SHR(64, R(RSCRATCH_EXTRA), Imm8(32));
+    FixupBranch not_counted = J_CC(CC_NZ, Jump::Near);
+    ADD(64, MDisp(R8, static_cast<s32>(offsetof(IndirectSlot, changes))), Imm8(1));
+    CMP(64, MDisp(R8, static_cast<s32>(offsetof(IndirectSlot, changes))),
+        Imm8(static_cast<u8>(JitBaseBlockCache::INDIRECT_MEGAMORPHIC_CHANGES)));
+    FixupBranch megamorphic = J_CC(CC_AE, Jump::Near);
+
+    SetJumpTarget(not_counted);
+    OR(64, R(RSCRATCH2), R(R9));
+    MOV(64, R(RSCRATCH), MDisp(RSCRATCH, static_cast<s32>(offsetof(JitBlockData, normalEntry))));
+    MOV(64, MatR(R8), R(RSCRATCH2));
+    MOV(64, MDisp(R8, static_cast<s32>(offsetof(IndirectSlot, entry))), R(RSCRATCH));
+    JMPptr(R(RSCRATCH));
+
+    SetJumpTarget(megamorphic);
+    MOV(64, R(ABI_PARAM2), R(R8));
+    ABI_PushRegistersAndAdjustStack({}, 0);
+    MOV(64, R(ABI_PARAM1), Imm64(reinterpret_cast<u64>(&m_jit)));
+    ABI_CallFunction(Jit64::SilenceIndirectExit);
+    ABI_PopRegistersAndAdjustStack({}, 0);
+    JMP(dispatcher_no_check, true);
+
+    SetJumpTarget(pending);
+    SetJumpTarget(not_found);
+    SetJumpTarget(state_mismatch);
+    JMP(dispatcher_no_check, true);
+  }
+
   frsqrte = AlignCode4();
   GenFrsqrte();
   fres = AlignCode4();

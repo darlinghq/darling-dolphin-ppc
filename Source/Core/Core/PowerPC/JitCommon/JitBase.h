@@ -265,7 +265,12 @@ public:
   // Counts a block that was finalized, once, for GetTranslationCounts
   void CountTranslatedBlock(const JitBlock& block);
   void CountCacheClear() { m_translation_counts.cache_clears++; }
-  PowerPC::TranslationCounts GetTranslationCounts() const { return m_translation_counts; }
+  PowerPC::TranslationCounts GetTranslationCounts()
+  {
+    PowerPC::TranslationCounts counts = m_translation_counts;
+    counts.megamorphic_exits = GetBlockCache()->GetMegamorphicExits();
+    return counts;
+  }
 
   // A block start that is entered without a block is interpreted, up to its first `hits` entries,
   // before it is translated: startup code that runs once and code that is rewritten and invalidated

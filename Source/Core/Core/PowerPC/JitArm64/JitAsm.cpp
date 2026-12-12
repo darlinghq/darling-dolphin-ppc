@@ -198,6 +198,70 @@ void JitArm64::GenerateAsm()
 
 void JitArm64::GenerateCommonAsm()
 {
+  // WriteIndirectExit's miss: X1 is the exit's slot and DISPATCHER_PC the target. When the target's
+  // block is in the fast block map, the slot remembers it and the jump is made; otherwise this is
+  // dispatcher_no_check, which drains the invalidations that other threads queued and finds or
+  // translates the block.
+  GetAsmRoutines()->indirect_miss = GetCodePtr();
+  {
+    ARM64Reg pc_masked = ARM64Reg::W8;
+    ARM64Reg cache_base = ARM64Reg::X9;
+    ARM64Reg block = ARM64Reg::X10;
+    ARM64Reg pc = ARM64Reg::W11;
+    ARM64Reg feature_flags = ARM64Reg::W12;
+    ARM64Reg feature_flags_2 = ARM64Reg::W13;
+    ARM64Reg entry = ARM64Reg::X14;
+    ARM64Reg key = ARM64Reg::X15;
+    ARM64Reg changes = ARM64Reg::X16;
+
+    LDR(IndexType::Unsigned, cache_base, PPC_REG, PPCSTATE_OFF(pending_invalidations));
+    LDRB(IndexType::Unsigned, pc_masked, cache_base, 0);
+    FixupBranch pending = CBNZ(pc_masked);
+
+    LDR(IndexType::Unsigned, cache_base, PPC_REG, PPCSTATE_OFF(fast_block_map));
+    UBFX(pc_masked, DISPATCHER_PC, 2,
+         MathUtil::IntLog2(JitBaseBlockCache::FAST_BLOCK_MAP_FALLBACK_ELEMENTS));
+    LDR(block, cache_base, ArithOption(EncodeRegTo64(pc_masked), true));
+    FixupBranch not_found = CBZ(block);
+
+    LDP(IndexType::Signed, feature_flags, pc, block, offsetof(JitBlockData, feature_flags));
+    LDR(IndexType::Unsigned, feature_flags_2, PPC_REG, PPCSTATE_OFF(feature_flags));
+    CMP(pc, DISPATCHER_PC);
+    FixupBranch pc_mismatch = B(CC_NEQ);
+    CMP(feature_flags, feature_flags_2);
+    FixupBranch feature_flags_mismatch = B(CC_NEQ);
+
+    LDR(IndexType::Unsigned, entry, block, offsetof(JitBlockData, normalEntry));
+    MOVP2R(key, GetBlockCache()->GetIndirectEpoch());
+    LDR(IndexType::Unsigned, key, key, 0);
+
+    // A slot that holds a target of this epoch and misses has seen the target change
+    LDR(IndexType::Unsigned, changes, ARM64Reg::X1, offsetof(IndirectSlot, key));
+    EOR(changes, changes, key);
+    LSR(changes, changes, 32);
+    FixupBranch not_counted = CBNZ(changes);
+    LDR(IndexType::Unsigned, changes, ARM64Reg::X1, offsetof(IndirectSlot, changes));
+    ADD(changes, changes, 1);
+    STR(IndexType::Unsigned, changes, ARM64Reg::X1, offsetof(IndirectSlot, changes));
+    CMP(changes, JitBaseBlockCache::INDIRECT_MEGAMORPHIC_CHANGES);
+    FixupBranch megamorphic = B(CC_HS);
+
+    SetJumpTarget(not_counted);
+    ORR(key, key, EncodeRegTo64(DISPATCHER_PC));
+    STP(IndexType::Signed, key, entry, ARM64Reg::X1, 0);
+    BR(entry);
+
+    SetJumpTarget(megamorphic);
+    ABI_CallFunction(&JitArm64::SilenceIndirectExit, this, ARM64Reg::X1);
+    B(dispatcher_no_check);
+
+    SetJumpTarget(pending);
+    SetJumpTarget(not_found);
+    SetJumpTarget(pc_mismatch);
+    SetJumpTarget(feature_flags_mismatch);
+    B(dispatcher_no_check);
+  }
+
   GetAsmRoutines()->fres = GetCodePtr();
   GenerateFres();
 

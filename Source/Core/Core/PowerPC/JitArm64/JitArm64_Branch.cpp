@@ -164,7 +164,10 @@ void JitArm64::bcctrx(UGeckoInstruction inst)
   LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF_SPR(SPR_CTR));
   AND(WA, WA, LogicalImm(~0x3, GPRSize::B32));
 
-  WriteExit(WA, inst.LK_3, js.compilerPC + 4, WB);
+  if (inst.LK_3 && m_enable_blr_optimization)
+    WriteExit(WA, true, js.compilerPC + 4, WB);
+  else
+    WriteIndirectExit(WA);
 }
 
 void JitArm64::bclrx(UGeckoInstruction inst)

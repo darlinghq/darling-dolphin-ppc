@@ -504,11 +504,53 @@ void Jit64::WriteExitDestInRSCRATCH(bool bl, u32 after)
   }
 }
 
+// An exit to the pc in RSCRATCH, with one slot of its own that remembers the last target: while the
+// target stays the same the exit is a direct jump to its block, which the host's branch predictor
+// sees as one branch per exit instead of one for all of them (dispatcher_no_check). Like a linked
+// exit, a hit skips the poll for pending invalidations (plan section 3).
+void Jit64::WriteIndirectExit(bool bl, u32 after)
+{
+  if (bl && m_enable_blr_optimization)
+  {
+    WriteExitDestInRSCRATCH(bl, after);
+    return;
+  }
+
+  MOV(32, PPCSTATE(pc), R(RSCRATCH));
+  SUB(32, PPCSTATE(downcount), Imm32(js.downcountAmount));
+  J_CC(CC_LE, asm_routines.do_timing);
+
+  IndirectSlot* slot = blocks.AllocateIndirectSlot(*js.curBlock);
+  slot->exit = GetWritableCodePtr();
+  MOV(64, R(RSCRATCH2), ImmPtr(blocks.GetIndirectEpoch()));
+  MOV(64, R(RSCRATCH2), MatR(RSCRATCH2));
+  OR(64, R(RSCRATCH2), R(RSCRATCH));
+  MOV(64, R(RSCRATCH), ImmPtr(slot));
+  CMP(64, R(RSCRATCH2), MatR(RSCRATCH));
+  FixupBranch miss = J_CC(CC_NE, Jump::Near);
+  // A hit ends the run of misses that the miss counts (IndirectSlot::changes)
+  MOV(64, MDisp(RSCRATCH, static_cast<s32>(offsetof(IndirectSlot, changes))), Imm32(0));
+  JMPptr(MDisp(RSCRATCH, static_cast<s32>(offsetof(IndirectSlot, entry))));
+  SetJumpTarget(miss);
+  JMP(asm_routines.indirect_miss, true);
+}
+
+// Makes the exit that owns `slot` the dispatcher's, as it was without a cache: its first instruction
+// becomes a jump to the dispatcher, whose budget check reads the flags that the exit's SUB left.
+void Jit64::SilenceIndirectExit(Jit64& jit, IndirectSlot* slot)
+{
+  if (!slot->exit)
+    return;
+  Gen::XEmitter emit(slot->exit, slot->exit + Gen::XEmitter::NEAR_JMP_LEN);
+  emit.JMP(jit.asm_routines.dispatcher, true);
+  jit.blocks.CountMegamorphicExit();
+}
+
 void Jit64::WriteBLRExit()
 {
   if (!m_enable_blr_optimization)
   {
-    WriteExitDestInRSCRATCH();
+    WriteIndirectExit();
     return;
   }
   MOV(32, PPCSTATE(pc), R(RSCRATCH));

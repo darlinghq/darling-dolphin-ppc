@@ -611,11 +611,67 @@ void JitArm64::FakeLKExit(u32 exit_address_after_return, ARM64Reg exit_address_a
   SetJumpTarget(skip_exit);
 }
 
+// An exit to a pc that is only known at run time, with one slot of its own that remembers the last
+// target: while the target stays the same the exit is a direct jump to its block, which the host's
+// branch predictor sees as one branch per exit instead of one for all of them (dispatcher_no_check).
+// Like a linked exit, a hit skips the poll for pending invalidations (plan section 3).
+void JitArm64::WriteIndirectExit(Arm64Gen::ARM64Reg dest)
+{
+  if (dest != DISPATCHER_PC)
+    MOV(DISPATCHER_PC, dest);
+
+  Cleanup();
+  DoDownCount();
+
+  IndirectSlot* slot = blocks.AllocateIndirectSlot(*js.curBlock);
+  const auto write_pointer = [this](const void* pointer) {
+    Write32(static_cast<u32>(reinterpret_cast<uintptr_t>(pointer)));
+    Write32(static_cast<u32>(reinterpret_cast<uintptr_t>(pointer) >> 32));
+  };
+
+  // The slot and the epoch are 64-bit pointers that are read from the words after the exit: one
+  // load each instead of a MOVZ and two MOVKs. Each LDR (literal) below, written as a word because
+  // the emitter's LDR(Rt, imm) rejects a small offset, is 11 instructions from its pointer.
+  constexpr u32 LDR_LITERAL_X = 0x58000000 | 11 << 5;
+  FixupBranch out_of_budget = B(CC_LE);
+  slot->exit = GetWritableCodePtr();
+  Write32(LDR_LITERAL_X | 1);
+  LDP(IndexType::Signed, ARM64Reg::X2, ARM64Reg::X3, ARM64Reg::X1, 0);
+  Write32(LDR_LITERAL_X | 4);
+  LDR(IndexType::Unsigned, ARM64Reg::X4, ARM64Reg::X4, 0);
+  ORR(ARM64Reg::X4, ARM64Reg::X4, EncodeRegTo64(DISPATCHER_PC));
+  CMP(ARM64Reg::X2, ARM64Reg::X4);
+  FixupBranch miss = B(CC_NEQ);
+  // A hit ends the run of misses that the miss counts (IndirectSlot::changes)
+  STR(IndexType::Unsigned, ARM64Reg::ZR, ARM64Reg::X1, offsetof(IndirectSlot, changes));
+  BR(ARM64Reg::X3);
+
+  SetJumpTarget(out_of_budget);
+  B(dispatcher);
+  SetJumpTarget(miss);
+  B(GetAsmRoutines()->indirect_miss);
+  write_pointer(slot);
+  write_pointer(blocks.GetIndirectEpoch());
+}
+
+// Makes the exit that owns `slot` the dispatcher's, as it was without a cache: its first instruction
+// becomes a branch over the compare to the exit's `B dispatcher`.
+void JitArm64::SilenceIndirectExit(JitArm64& jit, IndirectSlot* slot)
+{
+  if (!slot->exit)
+    return;
+  const Common::ScopedJITPageWriteAndNoExecute enable_jit_page_writes;
+  ARM64XEmitter emit(slot->exit, slot->exit + sizeof(u32));
+  emit.B(slot->exit + 9 * sizeof(u32));
+  emit.FlushIcache();
+  jit.blocks.CountMegamorphicExit();
+}
+
 void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
 {
   if (!m_enable_blr_optimization)
   {
-    WriteExit(dest);
+    WriteIndirectExit(dest);
     return;
   }
 
@@ -922,8 +978,13 @@ std::optional<size_t> JitArm64::SetEmitterStateToFreeCodeRegion()
   const auto free_far_0 = m_free_ranges_far_0.by_size_begin();
   const auto free_far_1 = m_free_ranges_far_1.by_size_begin();
 
-  const size_t free_near_1_size = free_near_1.to() - free_near_1.from();
-  const size_t free_far_1_size = free_far_1.to() - free_far_1.from();
+  // A region that a block filled exactly has no free range left
+  const auto size_of = [](const auto& ranges, const auto& it) -> size_t {
+    return it == ranges.by_size_end() ? 0 : it.to() - it.from();
+  };
+
+  const size_t free_near_1_size = size_of(m_free_ranges_near_1, free_near_1);
+  const size_t free_far_1_size = size_of(m_free_ranges_far_1, free_far_1);
   const size_t free_1_smallest_size = std::min(free_near_1_size, free_far_1_size);
 
   if (free_1_smallest_size >= 1024 * 1024)
@@ -934,8 +995,8 @@ std::optional<size_t> JitArm64::SetEmitterStateToFreeCodeRegion()
     return std::make_optional(1);
   }
 
-  const size_t free_near_0_size = free_near_0.to() - free_near_0.from();
-  const size_t free_far_0_size = free_far_0.to() - free_far_0.from();
+  const size_t free_near_0_size = size_of(m_free_ranges_near_0, free_near_0);
+  const size_t free_far_0_size = size_of(m_free_ranges_far_0, free_far_0);
   const size_t free_0_smallest_size = std::min(free_near_0_size, free_far_0_size);
 
   if (free_0_smallest_size == 0 && free_1_smallest_size == 0)

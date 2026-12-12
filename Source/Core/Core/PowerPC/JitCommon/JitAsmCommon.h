@@ -19,6 +19,8 @@ struct CommonAsmRoutinesBase
   const u8* dispatcher_exit;
 
   const u8* do_timing;
+  // Where an indirect exit goes when its slot does not hold the target (JitBaseBlockCache::IndirectSlot)
+  const u8* indirect_miss;
 
   const u8* frsqrte;
   const u8* fres;

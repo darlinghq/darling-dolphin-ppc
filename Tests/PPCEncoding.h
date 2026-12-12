@@ -32,6 +32,7 @@ constexpr u32 mfcr(u32 rd) { return X(19, rd, 0, 0); }
 constexpr u32 cmpwi(u32 crf, u32 ra, s32 simm) { return D(11, crf << 2, ra, simm); }
 constexpr u32 cmplwi(u32 crf, u32 ra, u32 uimm) { return D(10, crf << 2, ra, s32(uimm)); }
 constexpr u32 lwz(u32 rd, s32 d, u32 ra) { return D(32, rd, ra, d); }
+constexpr u32 lwzx(u32 rd, u32 ra, u32 rb) { return X(23, rd, ra, rb); }
 constexpr u32 lwzu(u32 rd, s32 d, u32 ra) { return D(33, rd, ra, d); }
 constexpr u32 lbz(u32 rd, s32 d, u32 ra) { return D(34, rd, ra, d); }
 constexpr u32 stw(u32 rs, s32 d, u32 ra) { return D(36, rs, ra, d); }
@@ -85,5 +86,7 @@ constexpr u32 mtfsfi(u32 crfd, u32 imm) { return (63u << 26) | (crfd << 23) | (i
 constexpr u32 frsp(u32 fd, u32 fb) { return (63u << 26) | (fd << 21) | (fb << 11) | (12 << 1); }
 constexpr u32 fctiwz(u32 fd, u32 fb) { return (63u << 26) | (fd << 21) | (fb << 11) | (15 << 1); }
 constexpr u32 BLR = 0x4e800020;
+constexpr u32 BCTR = 0x4e800420;
+constexpr u32 BCTRL = 0x4e800421;
 constexpr u32 SC = 0x44000002;
 }  // namespace

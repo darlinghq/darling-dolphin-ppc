@@ -49,6 +49,11 @@ u32 Cmplw(u32 crf, u32 ra, u32 rb) { return 31u << 26 | crf << 23 | ra << 16 | r
 u32 Mtspr(u32 spr, u32 rs) { return 31u << 26 | rs << 21 | Spr(spr) << 11 | 467u << 1; }
 u32 Mfspr(u32 rd, u32 spr) { return 31u << 26 | rd << 21 | Spr(spr) << 11 | 339u << 1; }
 u32 Mtcrf(u32 crm, u32 rs) { return 31u << 26 | rs << 21 | crm << 12 | 144u << 1; }
+u32 Rlwinm(u32 ra, u32 rs, u32 sh, u32 mb, u32 me)
+{
+  return 21u << 26 | rs << 21 | ra << 16 | sh << 11 | mb << 6 | me << 1;
+}
+u32 Add(u32 rd, u32 ra, u32 rb) { return 31u << 26 | rd << 21 | ra << 16 | rb << 11 | 266u << 1; }
 u32 Mfcr(u32 rd) { return 31u << 26 | rd << 21 | 19u << 1; }
 u32 Mcrxr(u32 crfd) { return 31u << 26 | crfd << 23 | 512u << 1; }
 u32 Mcrf(u32 crfd, u32 crfs) { return 19u << 26 | crfd << 23 | crfs << 18; }
@@ -95,8 +100,10 @@ public:
       return ctx.lr_locked ? Plain(ctx) : Call(ctx);
     if (pick < 91)
       return ctx.ctr_locked ? Plain(ctx) : CtrLoop(ctx);
-    if (pick < 98)
+    if (pick < 95)
       return ctx.reg_loops < 2 ? RegLoop(ctx) : Plain(ctx);
+    if (pick < 98)
+      return IndirectCalls(ctx);
     // bcl 20,31,$+4: the way to read the pc
     return ctx.lr_locked ? Plain(ctx) : words.push_back(Bc(20, 31, 4, 1));
   }
@@ -256,12 +263,18 @@ private:
 
   void RegLoop(const Context& ctx)
   {
+    RegLoop(ctx, [this](const Context& body) { Items(body, m_rng() % 4); });
+  }
+
+  template <typename EmitBody>
+  void RegLoop(const Context& ctx, EmitBody emit_body)
+  {
     const u32 counter = 31 - ctx.reg_loops;
     words.push_back(Addi(counter, 0, 1 + m_rng() % 4));
     const size_t start = words.size();
     Context body = ctx;
     body.reg_loops++;
-    Items(body, m_rng() % 4);
+    emit_body(body);
     const u32 hint = m_rng() & 1;
     if (m_rng() & 1)
     {
@@ -277,6 +290,56 @@ private:
       words.push_back(m_rng() & 1 ? Bc(12 | hint, crf * 4 + 1, s32(start - words.size()) * 4) :
                                     Bc(4 | hint, crf * 4 + 2, s32(start - words.size()) * 4));
     }
+  }
+
+  // A function that ends in bclr, which may be conditional, then the unconditional one
+  void Function(const Context& ctx)
+  {
+    Context body = ctx;
+    body.lr_locked = true;
+    body.reg_loops++;
+    Items(body, m_rng() % 3);
+    words.push_back(Bclr(PickBo(ctx), Bit()));
+    words.push_back(Bclr(20, 0));
+  }
+
+  // A loop that calls a function through bcctrl on each trip: always the same one, or two in turn
+  // (by the low bit of the counter), so that a core that remembers the last target of a call sees
+  // it hit and miss. The functions are padded to the same power-of-two size, to be one add apart.
+  void IndirectCalls(const Context& ctx)
+  {
+    if (ctx.reg_loops >= 2 || ctx.lr_locked || ctx.ctr_locked)
+      return Plain(ctx);
+    const size_t skip = words.size();
+    words.push_back(0);
+    const size_t first = words.size();
+    Function(ctx);
+    u32 shift = 2;
+    while ((1u << shift) < (words.size() - first) * 4)
+      shift++;
+    const bool two = m_rng() & 1;
+    if (two)
+    {
+      words.resize(first + (1u << shift) / 4, 0x60000000);  // nop
+      Function(ctx);
+    }
+    words[skip] = B(s32(words.size() - skip) * 4);
+
+    const u32 target = CODE_ADDRESS + u32(first) * 4 + m_rng() % 4;
+    const u32 bo = m_rng() % 4 == 0 ? Pick(BO_NO_CTR) : 20;
+    const u32 bi = Bit();
+    const u32 counter = 31 - ctx.reg_loops;
+    RegLoop(ctx, [&](const Context&) {
+      words.push_back(Lis(SCRATCH, target >> 16));
+      words.push_back(Ori(SCRATCH, SCRATCH, target & 0xffff));
+      if (two)
+      {
+        words.push_back(Rlwinm(28, counter, shift, 31 - shift, 31 - shift));
+        words.push_back(Add(SCRATCH, SCRATCH, 28));
+      }
+      words.push_back(Mtspr(SPR_CTR, SCRATCH));
+      words.push_back(Bcctr(bo, bi, 1));
+    });
   }
 
   std::mt19937_64& m_rng;
@@ -406,6 +469,29 @@ std::vector<Case> BranchEdgeCases()
       cases.push_back(Targeted(std::string("b") + (lk ? "l" : "") + " over " + std::to_string(skip),
                                std::move(stream), 0, 0));
     }
+  }
+
+  // One bcctrl site is not enough to tell a core that remembers its target from one that does not:
+  // calls to the same function again and again, then to the other, and back. The first function
+  // adds 1 to r5, the second returns one word further than its call.
+  for (const std::vector<u32> targets : {std::vector<u32>{0, 0, 0}, {0, 0, 1, 1, 0},
+                                         {1, 0, 1, 0, 1, 0}, {1, 1, 1, 0, 0, 0, 1, 0}})
+  {
+    std::vector<u32> stream = {B(8 * 4), addi_r5, Bclr(20, 0), Mfspr(7, SPR_LR), Addi(7, 7, 4),
+                               Mtspr(SPR_LR, 7), Mfspr(7, SPR_LR), Bclr(20, 0)};
+    for (const u32 which : targets)
+    {
+      const u32 target = CODE_ADDRESS + (which ? 3 : 1) * 4;
+      stream.push_back(Lis(SCRATCH, target >> 16));
+      stream.push_back(Ori(SCRATCH, SCRATCH, target & 0xffff));
+      stream.push_back(Mtspr(SPR_CTR, SCRATCH));
+      stream.push_back(Bcctr(20, 0, 1));
+      stream.push_back(addi_r6);
+    }
+    std::string name = "bcctrl sequence";
+    for (const u32 which : targets)
+      name += " " + std::to_string(which);
+    cases.push_back(Targeted(name, std::move(stream), 0, 0));
   }
 
   // Loops that close on every BO that decrements, with the condition false at the first test or

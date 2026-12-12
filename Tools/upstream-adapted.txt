@@ -42,3 +42,4 @@ Source/Core/Core/PowerPC/Jit64/Jit_LoadStoreFloating.cpp 4d64010838f741fe806c4be
 Source/Core/Core/PowerPC/Jit64/Jit_SystemRegisters.cpp b6baf2fb51f2ce5d7639f07154b8bb990b782e60
 Source/Core/Core/PowerPC/Jit64Common/TrampolineCache.h 0caf134eb061f113dd3302a270d4c40ad523db12
 Source/Core/Core/PowerPC/Jit64Common/TrampolineInfo.h c230abe992f0540a748ab34e24b91142f552d247
+Source/Core/Core/PowerPC/JitCommon/JitAsmCommon.h 88132bdd6ab5a11fd1fb77d5dd8c99240a279a9a

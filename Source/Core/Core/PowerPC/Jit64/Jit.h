@@ -103,6 +103,9 @@ public:
   void JustWriteExit(u32 destination, bool bl, u32 after);
   void WriteExitDestInRSCRATCH(bool bl = false, u32 after = 0);
   void WriteBLRExit();
+  void WriteIndirectExit(bool bl = false, u32 after = 0);
+  // What the miss of an indirect exit calls when the exit's slot has changed target too often
+  static void SilenceIndirectExit(Jit64& jit, IndirectSlot* slot);
   void WriteExceptionExit();
 
   void GenerateConstantOverflow(bool overflow);
