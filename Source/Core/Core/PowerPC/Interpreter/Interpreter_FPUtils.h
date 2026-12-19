@@ -210,6 +210,61 @@ inline double RunArithOp(ArithOp op, double a, double b, double addend)
   return r;
 }
 
+// `rounded` is the host fma of a * b + addend on an even tie at the single-precision rounding
+// point, where an error of the 53-bit fma can decide the single rounding. Returns it nudged one ulp
+// toward the exact result if the fma was inexact, else unchanged. The caller detects the tie: its
+// position differs between NI_madd_msub (exponent-derived, covers denormal singles) and
+// ScaledArith (always normal). RunArithOp keeps the compiler from folding the steps across a
+// rounding mode change.
+//
+// The error is computed with an error-free transformation (Ole Moller's 2Sum):
+// s  := a  + b
+// a' := s  - b
+// b' := s  - a'
+// da := a  - a'
+// db := b  - b'
+// t  := da + db
+// But for these calculations, we assume "a" := a * b, allowing the usage of FMA,
+// both being shorter and allowing for likely necessary increased precision!
+// We also switch up the signs a bit so we don't introduce an instruction simply to
+// negate one of the operands of an FMA
+//
+// `error` will properly match the direction for rounding *even for 64-bit inputs*.
+// Thoroughly proving that this works for even all normal values isn't entirely trivial,
+// nor are the exact details really important, but the basic logic is:
+// rounded = roundf64(a * b + addend) = a * b + addend - e0
+// a_prime = roundf64(addend - a * b - addend + e0)
+//         = -a * b + e0 - e1
+// b_prime = roundf64(a * b + addend - e0 - a * b + e0 - e1)
+//         = addend - e1 - e2
+// delta_a = roundf64(a * b - a * b + e0 - e1)
+//         = e0 - e1 - e3
+// delta_b = roundf64(addend - addend + e1 + e2)
+//         = e1 + e2 - e4
+// error   = roundf64(delta_a + delta_b)
+//         = roundf64(e0 + e2 - e3 - e4)
+// Then showing that e2 - e3 - e4 is tiny enough to not change the sign of
+// e0 (the true error value, as `error` can't capture all of the possible precision),
+// including that if the true e0 = 0 then e1 = e2 = e3 = e4 = error = 0.
+//
+// This "error" value represents the number such that `rounded + error == exact_result`.
+// If it is nonzero we need to round in a specific direction and not just tie to even.
+// error is NaN only if rounded is inf or NaN, so it is not checked: a NaN error nudges like a
+// non-zero one, as before.
+inline double NudgeFmaTie(double a, double b, double addend, double rounded)
+{
+  const double a_prime = RunArithOp(ArithOp::Sub, addend, rounded, 0.0);
+  const double b_prime = RunArithOp(ArithOp::Add, rounded, a_prime, 0.0);
+  const double delta_a = RunArithOp(ArithOp::Madd, a, b, a_prime);
+  const double delta_b = RunArithOp(ArithOp::Sub, addend, b_prime, 0.0);
+  const double error = RunArithOp(ArithOp::Add, delta_a, delta_b, 0.0);
+  if (error == 0.0)
+    return rounded;
+  const u64 bits = std::bit_cast<u64>(rounded);
+  // Tie is too small: round up. Tie is too large: round down.
+  return std::bit_cast<double>((error > 0.0) == (rounded > 0.0) ? bits + 1 : bits - 1);
+}
+
 // The result of an op rounded with an unbounded exponent range (Book I 4.4.3.2, 4.4.4.2), as
 // value * 2^adjust, with whether that rounding was inexact and whether it rounded away from zero.
 // With `single` the 53-bit result is then rounded to the 24 bits of a single.
@@ -298,17 +353,8 @@ inline ScaledResult ScaledArith(ArithOp op, u32 rn, double a, double b, double a
       (std::bit_cast<u64>(rounded) & 0x1fffffff) == 0x10000000)
   {
     // An even tie at the 24th bit may hide an error of the 53-bit fma that decides the single
-    // rounding, as in NI_madd_msub, which has the same error-free transformation
-    const double a_prime = RunArithOp(ArithOp::Sub, x, rounded, 0.0);
-    const double b_prime = RunArithOp(ArithOp::Add, rounded, a_prime, 0.0);
-    const double delta_a = RunArithOp(ArithOp::Madd, na.m, nb.m, a_prime);
-    const double delta_b = RunArithOp(ArithOp::Sub, x, b_prime, 0.0);
-    const double error = RunArithOp(ArithOp::Add, delta_a, delta_b, 0.0);
-    if (error != 0.0)
-    {
-      const u64 bits = std::bit_cast<u64>(rounded);
-      rounded = std::bit_cast<double>((error > 0.0) == (rounded > 0.0) ? bits + 1 : bits - 1);
-    }
+    // rounding
+    rounded = NudgeFmaTie(na.m, nb.m, x, rounded);
   }
 
   // Unbounded-exponent rounding to 24 bits, in the guest mode
@@ -832,64 +878,10 @@ inline FPResult NI_madd_msub(PowerPC::PowerPCState& ppc_state, double a, double 
     // The bound on `extra` keeps the shifts defined for zero and tiny results.
     if (extra <= 24 && (significand & ((u64{1} << (29 + extra)) - 1)) == (u64{1} << (28 + extra)))
     {
-      // Because we have a tie, we now compute any error in the FMA calculation
-      // via an error-free transformation (Ole Møller's 2Sum algorithm)
-      // s  := a  + b
-      // a' := s  - b
-      // b' := s  - a'
-      // da := a  - a'
-      // db := b  - b'
-      // t  := da + db
-      // But for these calculations, we assume "a" := a * c_round, allowing the usage of FMA,
-      // both being shorter and allowing for likely necessary increased precision!
-      // We also switch up the signs a bit so we don't introduce an instruction simply to
-      // negate one of the operands of an FMA
-      const double a_prime = b_sign - result.value;
-      const double b_prime = result.value + a_prime;
-      const double delta_a = std::fma(a, c_round, a_prime);
-      const double delta_b = b_sign - b_prime;
-      const double error = delta_a + delta_b;
-
-      // `error` will properly match the direction for rounding *even for 64-bit inputs*.
-      // Thoroughly proving that this works for even all normal values isn't entirely trivial,
-      // nor are the exact details really important, but the basic logic is:
-      // result.value = roundf64(a * c_round + b_sign) = a * c_round + b_sign - e0
-      // a_prime = roundf64(b_sign - a * c_round - b_sign + e0)
-      //         = -a * c_round + e0 - e1
-      // b_prime = roundf64(a * c_round + b_sign - e0 - a * c_round + e0 - e1)
-      //         = b_sign - e1 - e2
-      // delta_a = roundf64(a * c_round - a * c_round + e0 - e1)
-      //         = e0 - e1 - e3
-      // delta_b = roundf64(b_sign - b_sign + e1 + e2)
-      //         = e1 + e2 - e4
-      // error   = roundf64(delta_a + delta_b)
-      //         = roundf64(e0 + e2 - e3 - e4)
-      // Then showing that e2 - e3 - e4 is tiny enough to not change the sign of
-      // e0 (the true error value, as `error` can't capture all of the possible precision),
-      // including that if the true e0 = 0 then e1 = e2 = e3 = e4 = error = 0.
-
-      // This "error" value represents the number such that `result.value - error == exact_result`.
-      if (error != 0.0)
-      {
-        // Because the error is nonzero here, we actually do need to round a specific direction
-        // and don't want to just tie to even!
-
-        // Note that it should never be possible for the error to be NaN if the result isn't either
-        // infinite or NaN itself. It would require:
-        // da == inf, db == -inf
-        // Which expanded out is:
-        // a - ((a + b) - b) == inf, b - ((a + b) - ((a + b) - b)) == -inf, where
-        // a + b isn't infinite. This means (a + b) - b must be infinite on the left,
-        // but this will end up giving the right hand side the same sign of infinity.
-        // All this to say we don't check for `if (!std::isnan(error))` for the `else` statement.
-        // Also note that we do not cast to a float here,
-        // as individual instructions using this function will on their own afterwards.
-
-        if ((error > 0.0) == (result.value > 0.0))
-          result.value = std::bit_cast<double>(result_bits + 1);  // Tie is too small, round up.
-        else
-          result.value = std::bit_cast<double>(result_bits - 1);  // Tie is too large, round down.
-      }
+      // Because we have a tie, we compute any error in the FMA calculation and, if there is
+      // one, round in its direction instead of tying to even. We do not cast to a float here,
+      // as individual instructions using this function will on their own afterwards.
+      result.value = NudgeFmaTie(a, c_round, b_sign, result.value);
     }
   }
 
