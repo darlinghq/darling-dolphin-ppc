@@ -90,6 +90,11 @@ inline double Force25Bit(double d)
   u64 exponent = integral & Common::DOUBLE_EXP;
   u64 fraction = integral & Common::DOUBLE_FRAC;
 
+  // A NaN or an infinity is left as it is: rounding a NaN's fraction could carry out of it and
+  // make a number, and the NaN tests come after this
+  if (exponent == Common::DOUBLE_EXP)
+    return d;
+
   if (exponent == 0 && fraction != 0)
   {
     // Subnormals get "normalized" before they're rounded
