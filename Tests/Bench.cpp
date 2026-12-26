@@ -59,7 +59,46 @@ struct Kernel
   std::vector<u32> function;
   // The function page is reported writable, which makes the blocks that run it verify their code
   bool function_writable = true;
+  bool altivec = false;
 };
+
+constexpr u32 VX(u32 op, u32 vd, u32 va, u32 vb)
+{
+  return (4u << 26) | (vd << 21) | (va << 16) | (vb << 11) | op;
+}
+constexpr u32 VA(u32 op, u32 vd, u32 va, u32 vb, u32 vc)
+{
+  return (4u << 26) | (vd << 21) | (va << 16) | (vb << 11) | (vc << 6) | op;
+}
+constexpr u32 XV(u32 op, u32 vd, u32 ra, u32 rb)
+{
+  return (31u << 26) | (vd << 21) | (ra << 16) | (rb << 11) | (op << 1);
+}
+
+Kernel VectorMemcpyLoop()
+{
+  return {"vmemcpy", {mtspr(SPR_CTR, 3), li(5, SRC), li(6, DST), XV(103, 1, 0, 5),
+                       XV(231, 1, 0, 6), bdnz(-8), SC},
+          6, [](u64 n) { return 3 + 3 * n; }, [](u64 n) { return n; }, {}, true, true};
+}
+
+Kernel VectorSaxpyLoop()
+{
+  return {"vsaxpy", {mtspr(SPR_CTR, 3), VA(46, 1, 1, 2, 3), bdnz(-4), SC}, 3,
+          [](u64 n) { return 1 + 2 * n; }, [](u64 n) { return n; }, {}, true, true};
+}
+
+Kernel VectorBlendLoop()
+{
+  return {"vblend", {mtspr(SPR_CTR, 3), VA(42, 1, 1, 2, 3), bdnz(-4), SC}, 3,
+          [](u64 n) { return 1 + 2 * n; }, [](u64 n) { return n; }, {}, true, true};
+}
+
+Kernel VectorStrlenLoop()
+{
+  return {"vstrlen", {mtspr(SPR_CTR, 3), VX(6 | 0x400, 4, 1, 2), bdnz(-4), SC}, 3,
+          [](u64 n) { return 1 + 2 * n; }, [](u64 n) { return n; }, {}, true, true};
+}
 
 // sum, rotate, compare, branch: 5 instructions per iteration
 Kernel IntegerLoop()
@@ -239,7 +278,8 @@ public:
 struct Machine
 {
   Machine(PowerPC::CoreType core, const Kernel& kernel)
-      : memory(MEMORY_SIZE), context(reinterpret_cast<uintptr_t>(memory.data()), core),
+      : memory(MEMORY_SIZE), context(reinterpret_cast<uintptr_t>(memory.data()), core,
+                                     PowerPC::CPUContext::DEFAULT_CODE_SIZE, kernel.altivec),
         stop_pc(CODE + u32(kernel.stop) * 4)
   {
     host.context = &context;
@@ -256,6 +296,12 @@ struct Machine
     context.GetMMU().Write<u32>(0x3fd55555, FP_DATA + 16);  // 1/3
     context.GetMMU().Write<u32>(0x55555555, FP_DATA + 20);
     context.GetPPCState().pc = CODE;
+    for (size_t i = 0; i < 16; ++i)
+    {
+      context.GetPPCState().vr[1].Set<u8>(i, static_cast<u8>(i));
+      context.GetPPCState().vr[2].Set<u8>(i, static_cast<u8>(i + 1));
+      context.GetPPCState().vr[3].Set<u8>(i, 0xaa);
+    }
   }
 
   std::vector<u8> memory;
@@ -313,7 +359,8 @@ void CheckSameResult(PowerPC::CoreType core, const Kernel& kernel)
     const PowerPC::PowerPCState& got = m.context.GetPPCState();
     if (got.pc != want.pc || std::memcmp(got.gpr, want.gpr, sizeof got.gpr) != 0 ||
         std::memcmp(got.ps, want.ps, sizeof got.ps) != 0 || got.cr.Get() != want.cr.Get() ||
-        got.spr[SPR_CTR] != want.spr[SPR_CTR] || got.spr[SPR_LR] != want.spr[SPR_LR])
+        got.spr[SPR_CTR] != want.spr[SPR_CTR] || got.spr[SPR_LR] != want.spr[SPR_LR] ||
+        std::memcmp(got.vr, want.vr, sizeof got.vr) != 0 || got.vscr != want.vscr)
     {
       Die("a core ends in another state than the interpreter", kernel.name);
     }
@@ -472,7 +519,8 @@ int main(int argc, char** argv)
   const std::vector<Kernel> kernels = {IntegerLoop(), CopyLoop(), CallLoop(),
                                        FloatLoop(),   FloatSingleLoop(), FloatConvLoop(),
                                        IcbiLoop(),    IsyncLoop(),       IndirectCallLoop(),
-                                       RecursionLoop(), VtableLoop()};
+                                       RecursionLoop(), VtableLoop(),    VectorMemcpyLoop(),
+                                       VectorSaxpyLoop(), VectorBlendLoop(), VectorStrlenLoop()};
   std::printf("%-6s %-12s %-9s %12s %10s %9s %8s %8s %9s\n", "kernel", "core", "mode",
               "guest insns", "time ms", "MIPS", "speedup", "blocks", "verified");
   const auto is_selected = [&](const Kernel& kernel) {
