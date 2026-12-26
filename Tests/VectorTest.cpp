@@ -259,6 +259,9 @@ void TestVectorFloatModeAndNaNs(PowerPC::CoreType core)
         m.Run({VX(10, 3, 1, 2)});
         CHECK(m.state.vr[3].Get<u32>(0) == 0x3f800000);
         CHECK(m.state.vr[3].Get<u32>(1) == (nj ? 0u : 1u));
+        m.Run({VX(710 | 0x400, 4, 2, 1)});
+        CHECK(m.state.vr[4].Get<u32>(1) == (nj ? 0u : UINT32_MAX));
+        CHECK(m.state.cr.GetField(6) == (nj ? 2u : 0u));
       }
     }
   }
@@ -288,7 +291,7 @@ void TestLiveFPRsAcrossNativeVector(PowerPC::CoreType core)
     m.state.vr[3].Set<u8>(i, static_cast<u8>(31 - i));
   m.Run({FADD(2,0,1),FADD(3,0,1),FADD(4,0,1),FADD(5,0,1),FADD(6,0,1),FADD(7,0,1),
          FADD(8,0,1),FADD(9,0,1),FADD(10,0,1),FADD(11,0,1),FADD(12,0,1),FADD(13,0,1),
-         FADD(14,0,1),FADD(15,0,1),VA(42,4,1,2,3),VA(43,5,1,2,3),FADD(16,2,3),
+         FADD(14,0,1),FADD(15,0,1),VA(42,4,1,2,3),VA(43,5,1,2,3),VX(966|0x400,6,1,2),FADD(16,2,3),
          FADD(17,4,5),FADD(18,6,7),FADD(19,8,9),FADD(20,10,11),FADD(21,12,13),
          FADD(22,14,15)});
   for (size_t i = 16; i <= 22; ++i)

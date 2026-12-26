@@ -30,6 +30,11 @@ alignas(16) constexpr std::array<u16, 8> s_high_half = {0x8000, 0x8000, 0x8000, 
                                                         0x8000, 0x8000, 0x8000, 0x8000};
 alignas(16) constexpr std::array<u32, 4> s_high_word = {0x80000000, 0x80000000, 0x80000000,
                                                         0x80000000};
+alignas(16) constexpr std::array<u32, 4> s_second_word_bit = {0x40000000, 0x40000000,
+                                                              0x40000000, 0x40000000};
+// All exceptions masked, round-to-nearest.  The second entry additionally enables DAZ and FTZ for
+// VSCR[NJ].  Vector operations must not inherit either setting from the scalar FPSCR.
+alignas(16) constexpr std::array<u32, 2> s_vector_mxcsr = {0x1f80, 0x9fc0};
 consteval std::array<std::array<u8, 16>, 16> MakeLoadShiftTable(bool right)
 {
   std::array<std::array<u8, 16>, 16> table{};
@@ -179,6 +184,17 @@ void Jit64::vector_op(UGeckoInstruction inst)
   const bool record = info->form == PowerPC::VectorForm::VXR && (op & 0x400) != 0;
   const u32 decoded_op = record ? op & ~0x400u : op;
   bool comparison = false;
+  bool bounds_comparison = false;
+  const bool float_comparison =
+      decoded_op == 198 || decoded_op == 454 || decoded_op == 710 || decoded_op == 966;
+  if (float_comparison)
+  {
+    MOV(32, R(RSCRATCH), PPCSTATE(vscr));
+    SHR(32, R(RSCRATCH), Imm8(16));
+    AND(32, R(RSCRATCH), Imm8(1));
+    MOV(64, R(RSCRATCH2), ImmPtr(s_vector_mxcsr.data()));
+    LDMXCSR(MComplex(RSCRATCH2, RSCRATCH, SCALE_4, 0));
+  }
   switch (decoded_op)
   {
   case 0: PADDB(XMM0, R(XMM1)); break;       // vaddubm
@@ -248,6 +264,38 @@ void Jit64::vector_op(UGeckoInstruction inst)
     comparison = true;
     break;
 
+  case 198:                                   // vcmpeqfp
+    CMPPS(XMM0, R(XMM1), CMP_EQ);
+    comparison = true;
+    break;
+  case 454:                                   // vcmpgefp
+    CMPPS(XMM1, R(XMM0), CMP_LE);
+    MOVDQA(XMM0, R(XMM1));
+    comparison = true;
+    break;
+  case 710:                                   // vcmpgtfp
+    CMPPS(XMM1, R(XMM0), CMP_LT);
+    MOVDQA(XMM0, R(XMM1));
+    comparison = true;
+    break;
+  case 966:                                   // vcmpbfp
+  {
+    RCX64Reg xmm2_guard = fpr.Scratch(XMM2);
+    RCX64Reg xmm3_guard = fpr.Scratch(XMM3);
+    MOVDQA(XMM2, R(XMM0));
+    CMPPS(XMM2, R(XMM1), CMP_NLE);
+    PAND(XMM2, MConst(s_high_word));
+    MOVDQA(XMM3, R(XMM1));
+    PXOR(XMM3, MConst(s_high_word));
+    CMPPS(XMM3, R(XMM0), CMP_NLE);
+    PAND(XMM3, MConst(s_second_word_bit));
+    POR(XMM2, R(XMM3));
+    MOVDQA(XMM0, R(XMM2));
+    comparison = true;
+    bounds_comparison = true;
+    break;
+  }
+
   case 524:                                   // vspltb
   {
     const u8 index = static_cast<u8>(a & 15);
@@ -311,29 +359,49 @@ void Jit64::vector_op(UGeckoInstruction inst)
   }
 
   default:
+    if (float_comparison)
+      UpdateMXCSR();
     FallBackToInterpreter(inst);
     return;
   }
 
+  if (float_comparison)
+    UpdateMXCSR();
+
   if (record && comparison)
   {
     PMOVMSKB(RSCRATCH, R(XMM0));
-    CMP(32, R(RSCRATCH), Imm32(0xffff));
-    FixupBranch not_all = J_CC(CC_NE, Jump::Near);
-    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(8)));
-    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
-    FixupBranch done_all = J(Jump::Near);
-    SetJumpTarget(not_all);
-    TEST(32, R(RSCRATCH), R(RSCRATCH));
-    FixupBranch mixed = J_CC(CC_NE, Jump::Near);
-    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(2)));
-    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
-    FixupBranch done_none = J(Jump::Near);
-    SetJumpTarget(mixed);
-    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(0)));
-    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
-    SetJumpTarget(done_none);
-    SetJumpTarget(done_all);
+    if (bounds_comparison)
+    {
+      TEST(32, R(RSCRATCH), R(RSCRATCH));
+      FixupBranch out_of_bounds = J_CC(CC_NE, Jump::Near);
+      MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(2)));
+      MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+      FixupBranch done = J(Jump::Near);
+      SetJumpTarget(out_of_bounds);
+      MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(0)));
+      MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+      SetJumpTarget(done);
+    }
+    else
+    {
+      CMP(32, R(RSCRATCH), Imm32(0xffff));
+      FixupBranch not_all = J_CC(CC_NE, Jump::Near);
+      MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(8)));
+      MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+      FixupBranch done_all = J(Jump::Near);
+      SetJumpTarget(not_all);
+      TEST(32, R(RSCRATCH), R(RSCRATCH));
+      FixupBranch mixed = J_CC(CC_NE, Jump::Near);
+      MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(2)));
+      MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+      FixupBranch done_none = J(Jump::Near);
+      SetJumpTarget(mixed);
+      MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(0)));
+      MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+      SetJumpTarget(done_none);
+      SetJumpTarget(done_all);
+    }
   }
 
   MOVDQU(PPCSTATE_VR(d), XMM0);
