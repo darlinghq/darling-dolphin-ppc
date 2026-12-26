@@ -8,6 +8,7 @@
 #include "Common/CPUDetect.h"
 #include "Common/x64Emitter.h"
 #include "Core/PowerPC/Jit64Common/Jit64PowerPCState.h"
+#include "Core/PowerPC/ConditionRegister.h"
 #include "Core/PowerPC/VectorOpcodes.h"
 
 using namespace Gen;
@@ -25,6 +26,21 @@ alignas(16) constexpr std::array<u8, 16> s_bit4 = {0x10, 0x10, 0x10, 0x10, 0x10,
 alignas(16) constexpr std::array<u8, 16> s_high_bit = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
                                                        0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
                                                        0x80, 0x80, 0x80, 0x80};
+alignas(16) constexpr std::array<u16, 8> s_high_half = {0x8000, 0x8000, 0x8000, 0x8000,
+                                                        0x8000, 0x8000, 0x8000, 0x8000};
+alignas(16) constexpr std::array<u32, 4> s_high_word = {0x80000000, 0x80000000, 0x80000000,
+                                                        0x80000000};
+consteval std::array<std::array<u8, 16>, 16> MakeLoadShiftTable(bool right)
+{
+  std::array<std::array<u8, 16>, 16> table{};
+  for (size_t shift = 0; shift < 16; ++shift)
+    for (size_t host_byte = 0; host_byte < 16; ++host_byte)
+      table[shift][host_byte] =
+          static_cast<u8>((right ? 31 - shift : shift + 15) - host_byte);
+  return table;
+}
+alignas(16) constexpr auto s_lvsl = MakeLoadShiftTable(false);
+alignas(16) constexpr auto s_lvsr = MakeLoadShiftTable(true);
 }  // namespace
 
 void Jit64::vector_op(UGeckoInstruction inst)
@@ -39,6 +55,56 @@ void Jit64::vector_op(UGeckoInstruction inst)
   const u32 d = inst.RD;
   const u32 a = inst.RA;
   const u32 b = inst.RB;
+
+  if (info->form == PowerPC::VectorForm::X && (inst.SUBOP10 == 6 || inst.SUBOP10 == 38))
+  {
+    RCOpArg ra = a == 0 ? RCOpArg::Imm32(0) : gpr.Use(a, RCMode::Read);
+    RCOpArg rb = gpr.Use(b, RCMode::Read);
+    RegCache::Realize(ra, rb);
+    MOV_sum(32, RSCRATCH, ra, rb);
+    AND(32, R(RSCRATCH), Imm32(15));
+    SHL(32, R(RSCRATCH), Imm8(4));
+    MOV(64, R(RSCRATCH2), ImmPtr(inst.SUBOP10 == 6 ? s_lvsl.data() : s_lvsr.data()));
+    MOVDQU(XMM0, MComplex(RSCRATCH2, RSCRATCH, SCALE_1, 0));
+    MOVDQU(PPCSTATE_VR(d), XMM0);
+    MOV(8, PPCSTATE(vector_used), Imm8(1));
+    return;
+  }
+
+  if (info->form == PowerPC::VectorForm::X &&
+      (inst.SUBOP10 == 103 || inst.SUBOP10 == 359 || inst.SUBOP10 == 231 ||
+       inst.SUBOP10 == 487))
+  {
+    RCOpArg ra = a == 0 ? RCOpArg::Imm32(0) : gpr.Use(a, RCMode::Read);
+    RCOpArg rb = gpr.Use(b, RCMode::Read);
+    RegCache::Realize(ra, rb);
+    MOV_sum(32, RSCRATCH2, ra, rb);
+    AND(32, R(RSCRATCH2), Imm32(~15u));
+    BitSet32 in_use = CallerSavedRegistersInUse();
+    in_use[RSCRATCH2] = true;
+    if (inst.SUBOP10 == 103 || inst.SUBOP10 == 359)
+    {
+      SafeLoadToReg(RSCRATCH, R(RSCRATCH2), 64, 0, in_use, false);
+      MOVQ_xmm(XMM0, R(RSCRATCH));
+      SafeLoadToReg(RSCRATCH, R(RSCRATCH2), 64, 8, in_use, false);
+      MOVQ_xmm(XMM1, R(RSCRATCH));
+      PUNPCKLQDQ(XMM1, R(XMM0));
+      MOVDQU(PPCSTATE_VR(d), XMM1);
+      MOV(8, PPCSTATE(vector_used), Imm8(1));
+    }
+    else
+    {
+      MOVDQU(XMM0, PPCSTATE_VR(d));
+      MOVHLPS(XMM1, XMM0);
+      MOVQ_xmm(R(RSCRATCH), XMM1);
+      SafeWriteRegToReg(RSCRATCH, RSCRATCH2, 64, 0, in_use,
+                        SAFE_LOADSTORE_CLOBBER_RSCRATCH_INSTEAD_OF_ADDR);
+      MOVQ_xmm(R(RSCRATCH), XMM0);
+      SafeWriteRegToReg(RSCRATCH, RSCRATCH2, 64, 8, in_use,
+                        SAFE_LOADSTORE_CLOBBER_RSCRATCH_INSTEAD_OF_ADDR);
+    }
+    return;
+  }
 
   RCX64Reg xmm2_guard;
   RCX64Reg xmm3_guard;
@@ -110,7 +176,10 @@ void Jit64::vector_op(UGeckoInstruction inst)
     return;
   }
 
-  switch (op)
+  const bool record = info->form == PowerPC::VectorForm::VXR && (op & 0x400) != 0;
+  const u32 decoded_op = record ? op & ~0x400u : op;
+  bool comparison = false;
+  switch (decoded_op)
   {
   case 0: PADDB(XMM0, R(XMM1)); break;       // vaddubm
   case 64: PADDW(XMM0, R(XMM1)); break;      // vadduhm
@@ -132,30 +201,93 @@ void Jit64::vector_op(UGeckoInstruction inst)
     PXOR(XMM0, R(XMM1));
     break;
 
-  case 6:                                     // vcmpequb (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 6:                                     // vcmpequb
     PCMPEQB(XMM0, R(XMM1));
+    comparison = true;
     break;
-  case 70:                                    // vcmpequh (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 70:                                    // vcmpequh
     PCMPEQW(XMM0, R(XMM1));
+    comparison = true;
     break;
-  case 134:                                   // vcmpequw (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 134:                                   // vcmpequw
     PCMPEQD(XMM0, R(XMM1));
+    comparison = true;
     break;
-  case 774:                                   // vcmpgtsb (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 518:                                   // vcmpgtub
+  case 582:                                   // vcmpgtuh
+  case 646:                                   // vcmpgtuw
+  {
+    RCX64Reg xmm2_guard = fpr.Scratch(XMM2);
+    if (decoded_op == 518)
+      MOVDQA(XMM2, MConst(s_high_bit));
+    else if (decoded_op == 582)
+      MOVDQA(XMM2, MConst(s_high_half));
+    else
+      MOVDQA(XMM2, MConst(s_high_word));
+    PXOR(XMM0, R(XMM2));
+    PXOR(XMM1, R(XMM2));
+    if (decoded_op == 518)
+      PCMPGTB(XMM0, R(XMM1));
+    else if (decoded_op == 582)
+      PCMPGTW(XMM0, R(XMM1));
+    else
+      PCMPGTD(XMM0, R(XMM1));
+    comparison = true;
+    break;
+  }
+  case 774:                                   // vcmpgtsb
     PCMPGTB(XMM0, R(XMM1));
+    comparison = true;
     break;
-  case 838:                                   // vcmpgtsh (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 838:                                   // vcmpgtsh
     PCMPGTW(XMM0, R(XMM1));
+    comparison = true;
     break;
-  case 902:                                   // vcmpgtsw (non-record)
-    FALLBACK_IF(inst.hex & 0x400);
+  case 902:                                   // vcmpgtsw
     PCMPGTD(XMM0, R(XMM1));
+    comparison = true;
     break;
+
+  case 524:                                   // vspltb
+  {
+    const u8 index = static_cast<u8>(a & 15);
+    MOVDQA(XMM0, R(XMM1));
+    PSRLDQ(XMM0, 15 - index);
+    PUNPCKLBW(XMM0, R(XMM0));
+    PUNPCKLWD(XMM0, R(XMM0));
+    PSHUFD(XMM0, R(XMM0), 0);
+    break;
+  }
+  case 588:                                   // vsplth
+  {
+    const u8 index = static_cast<u8>(a & 7);
+    MOVDQA(XMM0, R(XMM1));
+    PSRLDQ(XMM0, 14 - 2 * index);
+    PSHUFLW(XMM0, R(XMM0), 0);
+    PSHUFD(XMM0, R(XMM0), 0);
+    break;
+  }
+  case 652:                                   // vspltw
+  {
+    const u8 lane = static_cast<u8>(3 - (a & 3));
+    PSHUFD(XMM0, R(XMM1), static_cast<u8>(lane * 0x55));
+    break;
+  }
+  case 780:                                   // vspltisb
+  case 844:                                   // vspltish
+  case 908:                                   // vspltisw
+  {
+    const s32 immediate = (a & 16) != 0 ? static_cast<s32>(a | ~31u) : static_cast<s32>(a);
+    u32 repeated = static_cast<u32>(immediate);
+    if (decoded_op == 780)
+      repeated = static_cast<u8>(immediate) * 0x01010101u;
+    else if (decoded_op == 844)
+      repeated = static_cast<u16>(immediate) * 0x00010001u;
+    MOV(32, R(RSCRATCH), Imm32(repeated));
+    MOVD_xmm(XMM0, R(RSCRATCH));
+    PSHUFD(XMM0, R(XMM0), 0);
+    break;
+  }
 
   case 12:                                    // vmrghb
   case 76:                                    // vmrghh
@@ -181,6 +313,27 @@ void Jit64::vector_op(UGeckoInstruction inst)
   default:
     FallBackToInterpreter(inst);
     return;
+  }
+
+  if (record && comparison)
+  {
+    PMOVMSKB(RSCRATCH, R(XMM0));
+    CMP(32, R(RSCRATCH), Imm32(0xffff));
+    FixupBranch not_all = J_CC(CC_NE, Jump::Near);
+    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(8)));
+    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+    FixupBranch done_all = J(Jump::Near);
+    SetJumpTarget(not_all);
+    TEST(32, R(RSCRATCH), R(RSCRATCH));
+    FixupBranch mixed = J_CC(CC_NE, Jump::Near);
+    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(2)));
+    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+    FixupBranch done_none = J(Jump::Near);
+    SetJumpTarget(mixed);
+    MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(0)));
+    MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
+    SetJumpTarget(done_none);
+    SetJumpTarget(done_all);
   }
 
   MOVDQU(PPCSTATE_VR(d), XMM0);
