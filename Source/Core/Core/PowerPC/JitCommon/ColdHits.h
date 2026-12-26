@@ -16,12 +16,14 @@
 // count never changes what the guest does, it only delays the translation.
 //
 // The memory is bounded: a count is a byte, kept in a 1 KiB table for each 4 KiB page that had a
-// hit, allocated on the first hit, with at most MAX_PAGES tables. A start on a page that cannot get
-// a table counts as SATURATED, so it is translated at once and no other count is lost.
+// hit, allocated on the first hit, with at most MAX_PAGES tables. That is a quarter of the size of
+// the code entered, at most 16 MiB (plus the map's own overhead) for 64 MiB of code, in each JIT
+// that counts. A start on a page that cannot get a table counts as SATURATED, so it is translated at
+// once and no other count is lost.
 class ColdHits
 {
 public:
-  static constexpr size_t MAX_PAGES = 1024;
+  static constexpr size_t MAX_PAGES = 16384;
   static constexpr unsigned SATURATED = 255;
 
   // Counts a hit at `address` and returns the hits so far (saturating at SATURATED)
