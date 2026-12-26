@@ -156,6 +156,33 @@ void TestFloating(PowerPC::CoreType core)
   m.Run({VX(10,4,2,3)});
   CHECK(m.state.vr[4].Get<u32>(0)==0);
 }
+
+void TestQemu7400Smoke(PowerPC::CoreType core)
+{
+  static constexpr u8 a[16] = {0,   1,   127, 128, 255, 16,  32, 64,
+                               126, 127, 128, 129, 254, 255, 85, 170};
+  static constexpr u8 b[16] = {1, 255, 1,   255, 1, 112, 224, 192,
+                               2, 2,   254, 254, 2, 2,   170, 85};
+  static constexpr u8 add[16] = {1,   0,   128, 127, 0,   128, 0,   0,
+                                 128, 129, 126, 127, 0,   1,   255, 255};
+  static constexpr u8 sat[16] = {1,   0,   127, 128, 0,   127, 0,   0,
+                                 127, 127, 128, 128, 0,   1,   255, 255};
+  Machine m(core, true);
+  for (size_t i = 0; i < 16; ++i)
+  {
+    m.state.vr[1].Set<u8>(i, a[i]);
+    m.state.vr[2].Set<u8>(i, b[i]);
+  }
+  m.Run({VX(0, 3, 1, 2), VX(768, 4, 1, 2), VX(6 | 1, 5, 1, 2), VX(1540, 6, 0, 0)});
+  for (size_t i = 0; i < 16; ++i)
+  {
+    CHECK(m.state.vr[3].Get<u8>(i) == add[i]);
+    CHECK(m.state.vr[4].Get<u8>(i) == sat[i]);
+    CHECK(m.state.vr[5].Get<u8>(i) == 0);
+  }
+  CHECK(m.state.vr[6].Get<u32>(3) == 1);
+  CHECK(m.state.cr.GetField(6) == 2);
+}
 }
 
 int main()
@@ -165,6 +192,6 @@ int main()
                                    PowerPC::CoreType::JIT,
 #endif
   };
-  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);}
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);}
   return failures?1:0;
 }
