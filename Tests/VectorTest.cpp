@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Lubos Dolezel
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <bit>
 #include <csignal>
 #include <cstdio>
@@ -41,6 +42,10 @@ constexpr u32 X(u32 op, u32 rd, u32 ra, u32 rb)
 constexpr u32 FADD(u32 fd, u32 fa, u32 fb)
 {
   return (63u << 26) | (fd << 21) | (fa << 16) | (fb << 11) | (21 << 1);
+}
+constexpr u32 B(s32 displacement)
+{
+  return (18u << 26) | (static_cast<u32>(displacement) & 0x03fffffcu);
 }
 constexpr u32 SPRField(u32 spr) { return ((spr&31)<<16)|(((spr>>5)&31)<<11); }
 constexpr u32 SC = 0x44000002;
@@ -280,6 +285,115 @@ void TestVectorFloatModeAndNaNs(PowerPC::CoreType core)
   CHECK(m.state.vr[3].Get<u32>(0) == 0x7fc12345);
 }
 
+void TestVectorFloatModeRestoration(PowerPC::CoreType core)
+{
+  const auto set_inputs = [](PowerPC::PowerPCState& state) {
+    state.ps[0].SetPS0(std::bit_cast<u64>(1.0));
+    state.ps[1].SetPS0(std::bit_cast<u64>(0x1p-53));
+    state.ps[2].SetPS0(std::bit_cast<u64>(0x0.0000000000001p-1022));
+    state.ps[3].SetPS0(std::bit_cast<u64>(0.0));
+    state.vr[1].Set<u32>(0, 0x3f800000);
+    state.vr[2].Set<u32>(0, 0x33800000);
+  };
+  const auto scalar_result = [&](u32 rn, u32 ni) {
+    Machine reference(core, true);
+    reference.state.fpscr.RN = static_cast<Common::FPU::RoundMode>(rn);
+    reference.state.fpscr.NI = ni;
+    PowerPC::RoundingModeUpdated(reference.state);
+    set_inputs(reference.state);
+    reference.Run({FADD(4, 0, 1), FADD(5, 2, 3)});
+    return std::array{reference.state.ps[4].PS0AsU64(), reference.state.ps[5].PS0AsU64()};
+  };
+  const auto check_result = [](const Machine& machine, const std::array<u64, 2>& expected,
+                               const char* path, u32 rn, u32 ni, u32 nj) {
+    if (machine.state.ps[4].PS0AsU64() != expected[0] ||
+        machine.state.ps[5].PS0AsU64() != expected[1])
+      std::printf("mode restore %s RN=%u NI=%u NJ=%u got %016llx/%016llx expected %016llx/%016llx\n",
+                  path, rn, ni, nj,
+                  static_cast<unsigned long long>(machine.state.ps[4].PS0AsU64()),
+                  static_cast<unsigned long long>(machine.state.ps[5].PS0AsU64()),
+                  static_cast<unsigned long long>(expected[0]),
+                  static_cast<unsigned long long>(expected[1]));
+    CHECK(machine.state.ps[4].PS0AsU64() == expected[0]);
+    CHECK(machine.state.ps[5].PS0AsU64() == expected[1]);
+  };
+
+  for (u32 rn = 0; rn < 4; ++rn)
+  {
+    for (u32 ni = 0; ni < 2; ++ni)
+    {
+      const auto expected = scalar_result(rn, ni);
+      for (u32 nj = 0; nj < 2; ++nj)
+      {
+        const auto prepare = [&](Machine& machine) {
+          machine.state.fpscr.RN = static_cast<Common::FPU::RoundMode>(rn);
+          machine.state.fpscr.NI = ni;
+          PowerPC::RoundingModeUpdated(machine.state);
+          machine.state.vscr = nj ? 0x10000 : 0;
+          set_inputs(machine.state);
+        };
+
+        Machine direct(core, true);
+        prepare(direct);
+        direct.Run({VX(10, 3, 1, 2), FADD(4, 0, 1), FADD(5, 2, 3)});
+        check_result(direct, expected, "direct", rn, ni, nj);
+
+        Machine branch(core, true);
+        prepare(branch);
+        branch.Run({VX(10, 3, 1, 2), B(8), VX(128, 6, 1, 2), FADD(4, 0, 1),
+                    FADD(5, 2, 3)});
+        check_result(branch, expected, "branch", rn, ni, nj);
+
+        Machine fallback(core, true);
+        prepare(fallback);
+        fallback.Run({VX(10, 3, 1, 2), VX(266, 6, 0, 2), FADD(4, 0, 1), FADD(5, 2, 3)});
+        check_result(fallback, expected, "fallback", rn, ni, nj);
+
+        Machine callback(core, true);
+        prepare(callback);
+        callback.Run({VX(10, 3, 1, 2)});
+        callback.Run({FADD(4, 0, 1), FADD(5, 2, 3)});
+        check_result(callback, expected, "callback", rn, ni, nj);
+
+        constexpr size_t size = 0x10000;
+        constexpr u32 code = 0x1000;
+        constexpr u32 target = 0x8000;
+        u8* memory = static_cast<u8*>(
+            mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        CHECK(memory != MAP_FAILED);
+        if (memory == MAP_FAILED)
+          continue;
+        PowerPC::CPUContext context(reinterpret_cast<uintptr_t>(memory), core,
+                                    PowerPC::CPUContext::DEFAULT_CODE_SIZE, true);
+        Host host;
+        host.context = &context;
+        context.SetHost(&host);
+        CHECK(context.SetInterpretedHits(0));
+        auto& state = context.GetPPCState();
+        auto& mmu = context.GetMMU();
+        state.fpscr.RN = static_cast<Common::FPU::RoundMode>(rn);
+        state.fpscr.NI = ni;
+        PowerPC::RoundingModeUpdated(state);
+        state.vscr = nj ? 0x10000 : 0;
+        set_inputs(state);
+        state.gpr[3] = target;
+        const std::array code_words = {VX(10, 3, 1, 2), XV(103, 6, 0, 3), FADD(4, 0, 1),
+                                       FADD(5, 2, 3), SC};
+        for (size_t i = 0; i < code_words.size(); ++i)
+          mmu.Write<u32>(code_words[i], code + static_cast<u32>(i * 4));
+        CHECK(munmap(memory + target, 4096) == 0);
+        state.pc = code;
+        context.Run(host, 100);
+        CHECK(host.exceptions == 1);
+        CHECK(state.ps[4].PS0AsU64() == expected[0]);
+        CHECK(state.ps[5].PS0AsU64() == expected[1]);
+        munmap(memory, target);
+        munmap(memory + target + 4096, size - target - 4096);
+      }
+    }
+  }
+}
+
 void TestLiveFPRsAcrossNativeVector(PowerPC::CoreType core)
 {
   Machine m(core, true);
@@ -354,6 +468,72 @@ void TestVectorFaults(PowerPC::CoreType core)
     run_fault(op, true, true);
   }
 }
+
+void TestVectorEndAddressFaults(PowerPC::CoreType core)
+{
+  constexpr u64 four_gib = u64{1} << 32;
+  constexpr size_t block = 0x10000;
+  void* const probe = mmap(nullptr, block, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(probe != MAP_FAILED);
+  if (probe == MAP_FAILED)
+    return;
+  const uintptr_t start = reinterpret_cast<uintptr_t>(probe) & ~(four_gib - 1);
+  munmap(probe, block);
+  uintptr_t base = 0;
+  for (uintptr_t n = 1; n <= 16 && start > n * 2 * four_gib; ++n)
+  {
+    const uintptr_t candidate = start - n * 2 * four_gib;
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
+    void* const low = mmap(reinterpret_cast<void*>(candidate), block, PROT_READ | PROT_WRITE,
+                           flags, -1, 0);
+    void* const top = mmap(reinterpret_cast<void*>(candidate + four_gib - block), block,
+                           PROT_NONE, flags, -1, 0);
+    if (low == reinterpret_cast<void*>(candidate) &&
+        top == reinterpret_cast<void*>(candidate + four_gib - block))
+    {
+      base = candidate;
+      break;
+    }
+    if (low != MAP_FAILED)
+      munmap(low, block);
+    if (top != MAP_FAILED)
+      munmap(top, block);
+  }
+  CHECK(base != 0);
+  if (base == 0)
+    return;
+
+  constexpr u32 load_ops[] = {103, 359, 7, 39, 71};
+  constexpr u32 store_ops[] = {231, 487, 135, 167, 199};
+  const auto run = [&](u32 op, bool store) {
+    PowerPC::CPUContext context(base, core, PowerPC::CPUContext::DEFAULT_CODE_SIZE, true);
+    Host host;
+    host.context = &context;
+    context.SetHost(&host);
+    CHECK(context.SetInterpretedHits(0));
+    auto& state = context.GetPPCState();
+    auto& mmu = context.GetMMU();
+    mmu.Write<u32>(XV(op, 1, 0, 3), 0x1000);
+    mmu.Write<u32>(SC, 0x1004);
+    state.pc = 0x1000;
+    state.gpr[3] = 0xffffffff;
+    FillBytes(state.vr[1], 0x70);
+    const PowerPC::VectorRegister before = state.vr[1];
+    context.Run(host, 20);
+    CHECK(host.exceptions == 1);
+    CHECK((host.exception_bits & EXCEPTION_DSI) != 0);
+    CHECK(state.spr[SPR_DAR] >= 0xfffffff0u);
+    if (!store)
+      CHECK(std::memcmp(&before, &state.vr[1], sizeof(before)) == 0);
+  };
+  for (const u32 op : load_ops)
+    run(op, false);
+  for (const u32 op : store_ops)
+    run(op, true);
+
+  munmap(reinterpret_cast<void*>(base), block);
+  munmap(reinterpret_cast<void*>(base + four_gib - block), block);
+}
 }
 
 int main()
@@ -369,6 +549,6 @@ int main()
                                    PowerPC::CoreType::JIT,
 #endif
   };
-  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);}
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestVectorFloatModeRestoration(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);TestVectorEndAddressFaults(core);}
   return failures?1:0;
 }

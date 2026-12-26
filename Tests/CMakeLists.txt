@@ -13,6 +13,15 @@ target_link_libraries(dolphin-ppc-vector-test PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-vector-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 add_test(NAME vector COMMAND dolphin-ppc-vector-test)
 
+add_executable(dolphin-ppc-vector-native-test VectorNativeTest.cpp)
+target_link_libraries(dolphin-ppc-vector-native-test PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-native-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+add_test(NAME vector-native COMMAND dolphin-ppc-vector-native-test ${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle.tsv)
+
+add_executable(dolphin-ppc-vector-kernel-bench VectorKernelBench.cpp)
+target_link_libraries(dolphin-ppc-vector-kernel-bench PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-kernel-bench PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+
 add_executable(dolphin-ppc-vector-differential VectorDifferential.cpp)
 target_link_libraries(dolphin-ppc-vector-differential PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-vector-differential PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
