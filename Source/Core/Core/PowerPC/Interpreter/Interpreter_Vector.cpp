@@ -613,8 +613,10 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
       }
       const float x=std::bit_cast<float>(xb);
       float y;
-      switch(opcode){case 266:y=1.0f/x;break;case 330:y=1.0f/std::sqrt(x);break;
-      case 394:y=std::exp2(x);break;case 458:y=std::log2(x);break;
+      switch(opcode){case 266:y=1.0f/x;break;case 330:
+        if(x<0){SetFloatBits(r,i,0x7fc00000,nj);continue;}y=1.0f/std::sqrt(x);break;
+      case 394:y=std::exp2(x);break;case 458:
+        if(x<0){SetFloatBits(r,i,0x7fc00000,nj);continue;}y=std::log2(x);break;
       case 522:y=std::nearbyint(x);break;case 586:y=std::trunc(x);break;
       case 650:y=std::ceil(x);break;default:y=std::floor(x);break;}
       SetFloat(r,i,y,nj);
