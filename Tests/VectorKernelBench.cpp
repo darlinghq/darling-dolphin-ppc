@@ -149,15 +149,15 @@ int main(int argc, char** argv)
     mmu.Write<u32>(word, CODE + static_cast<u32>(offset));
   }
 
-  const auto run_one = [&](u32 entry) {
+  const auto run_one = [&](u32 entry, int runs) {
+    state.gpr[12] = static_cast<u32>(runs);
     state.pc = entry;
-    context.Run(host, 100000);
+    context.Run(host, 1000000000);
   };
   const auto sample = [&](const Kernel& kernel, u32 entry) {
     Initialize(mmu, kernel);
     const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < repetitions; ++i)
-      run_one(entry);
+    run_one(entry, repetitions);
     const auto elapsed = std::chrono::steady_clock::now() - start;
     return std::chrono::duration<double, std::nano>(elapsed).count() / repetitions;
   };
@@ -175,13 +175,13 @@ int main(int argc, char** argv)
     const u32 vector_entry = CODE + vector_it->second;
 
     Initialize(mmu, kernel);
-    run_one(scalar_entry);
+    run_one(scalar_entry, 1);
     std::vector<u8> expected(kernel.output_size);
     if (kernel.output_size != 0)
       std::memcpy(expected.data(), mmu.HostAddress(kernel.output), kernel.output_size);
 #ifndef VECTOR_BENCH_NO_ALTIVEC
     Initialize(mmu, kernel);
-    run_one(vector_entry);
+    run_one(vector_entry, 1);
     if (kernel.output_size != 0 &&
         std::memcmp(expected.data(), mmu.HostAddress(kernel.output), kernel.output_size) != 0)
     {
