@@ -304,6 +304,13 @@ void TestColdHits()
   CHECK_EQ(hits.Hit(0xfffffffc), 1u);
   CHECK_EQ(hits.Hit(0xfffff000), 2u);
 
+  // A program with more than 4 MiB of code is counted like a small one
+  hits.Clear();
+  for (u32 page = 0; page < 4096; page++)
+    CHECK_EQ(hits.Hit(page << 12), 1u);
+  for (u32 page = 0; page < 4096; page++)
+    CHECK_EQ(hits.Hit(page << 12), 2u);
+
   // Bounded: a page that cannot get a table counts as saturated and costs no other count
   hits.Clear();
   for (u32 page = 0; page < ColdHits::MAX_PAGES; page++)

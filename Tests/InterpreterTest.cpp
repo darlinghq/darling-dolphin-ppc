@@ -3794,19 +3794,23 @@ void TestColdOverCapacity()
   TestHost host;
   host.context = &context;
   context.SetHost(&host);
-  const u32 end = CODE + 4 * PAGES;
+  // The caller is a loop of indirect calls: a bl does not reach across this much code
+  const u32 end = CODE + 20;
   host.stop_pc = end;
   for (u32 page = 0; page < PAGES; page++)
   {
     const u32 function = FIRST + page * 0x1000;
     context.GetMMU().Write<u32>(addi(3, 3, 1), function);
     context.GetMMU().Write<u32>(BLR, function + 4);
-    context.GetMMU().Write<u32>(bl(s32(function - (CODE + 4 * page))), CODE + 4 * page);
   }
-  context.GetMMU().Write<u32>(SC, end);
+  const u32 caller[] = {mtspr(SPR_CTR, 5), BCTRL, addi(5, 5, 0x1000), cmplw(0, 5, 6), bc(12, 0, -16), SC};
+  for (u32 n = 0; n < std::size(caller); n++)
+    context.GetMMU().Write<u32>(caller[n], CODE + 4 * n);
   for (u32 round = 0; round <= HITS; round++)
   {
     context.GetPPCState().gpr[3] = 0;
+    context.GetPPCState().gpr[5] = FIRST;
+    context.GetPPCState().gpr[6] = FIRST + PAGES * 0x1000;
     context.GetPPCState().pc = CODE;
     CHECK_EQ(context.Run(host, 1000000) == PowerPC::RunEnd::Stop, true);
     CHECK_EQ(context.GetPPCState().gpr[3], PAGES);
