@@ -1,0 +1,170 @@
+// Copyright (C) 2026 Lubos Dolezel
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "Core/PowerPC/CPUContext.h"
+#include "Core/PowerPC/Host.h"
+#include "Core/PowerPC/MMU.h"
+#include "Core/PowerPC/PowerPC.h"
+
+namespace
+{
+int failures;
+#define CHECK(x) do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
+
+constexpr u32 VX(u32 op, u32 vd, u32 va, u32 vb)
+{
+  return (4u<<26)|(vd<<21)|(va<<16)|(vb<<11)|op;
+}
+constexpr u32 VA(u32 op, u32 vd, u32 va, u32 vb, u32 vc)
+{
+  return (4u<<26)|(vd<<21)|(va<<16)|(vb<<11)|(vc<<6)|op;
+}
+constexpr u32 XV(u32 op, u32 vd, u32 ra, u32 rb)
+{
+  return (31u<<26)|(vd<<21)|(ra<<16)|(rb<<11)|(op<<1);
+}
+constexpr u32 X(u32 op, u32 rd, u32 ra, u32 rb)
+{
+  return (31u<<26)|(rd<<21)|(ra<<16)|(rb<<11)|(op<<1);
+}
+constexpr u32 SPRField(u32 spr) { return ((spr&31)<<16)|(((spr>>5)&31)<<11); }
+constexpr u32 SC = 0x44000002;
+
+class Host final : public PowerPC::Host
+{
+public:
+  void SystemCall(PowerPC::PowerPCState&, u32) override { context->Stop(); }
+  void Exception(PowerPC::PowerPCState& state) override
+  {
+    ++exceptions;
+    exception_bits = state.Exceptions;
+    state.Exceptions = 0;
+    state.npc = state.pc + 4;
+  }
+  u64 TimeBase() override { return 0; }
+  PowerPC::CPUContext* context{};
+  int exceptions{};
+  u32 exception_bits{};
+};
+
+struct Machine
+{
+  explicit Machine(PowerPC::CoreType core, bool altivec)
+      : memory(0x10000), context(reinterpret_cast<uintptr_t>(memory.data()), core,
+                                PowerPC::CPUContext::DEFAULT_CODE_SIZE, altivec),
+        state(context.GetPPCState()), mmu(context.GetMMU())
+  {
+    host.context=&context;
+    context.SetHost(&host);
+    CHECK(context.SetInterpretedHits(0));
+  }
+  void Run(std::initializer_list<u32> words)
+  {
+    u32 pc=0x1000;
+    for(u32 word:words){mmu.Write<u32>(word,pc);pc+=4;}
+    mmu.Write<u32>(SC,pc);
+    state.pc=0x1000;
+    context.Run(host,1000);
+  }
+  std::vector<u8> memory;
+  PowerPC::CPUContext context;
+  PowerPC::PowerPCState& state;
+  PowerPC::MMU& mmu;
+  Host host;
+};
+
+void FillBytes(PowerPC::VectorRegister& v, u8 first)
+{
+  for(size_t i=0;i<16;++i)v.Set<u8>(i,u8(first+i));
+}
+
+void TestOff(PowerPC::CoreType core)
+{
+  Machine m(core,false);
+  m.Run({VX(128,3,1,2)});
+  CHECK(m.host.exceptions==1);
+  CHECK(m.host.exception_bits&EXCEPTION_PROGRAM);
+  CHECK(!m.state.vector_used);
+}
+
+void TestIntegerAndFormatting(PowerPC::CoreType core)
+{
+  Machine m(core,true);
+  FillBytes(m.state.vr[1],0);
+  FillBytes(m.state.vr[2],16);
+  for(size_t i=0;i<4;++i){m.state.vr[4].Set<u32>(i,0xffffffff);m.state.vr[5].Set<u32>(i,1);}
+  m.state.vr[6].Set<u8>(0,127);m.state.vr[7].Set<u8>(0,1);
+  for(size_t i=0;i<16;++i)m.state.vr[8].Set<u8>(i,u8(31-i));
+  m.Run({VX(128,3,4,5), VX(768,9,6,7), VX(134|1,10,3,5), VA(43,11,1,2,8),
+         VA(44,12,1,2,0), VX(12,13,1,2), VX(14,14,13,13), VX(780,15,31,0),
+         VA(34,16,4,5,5)});
+  CHECK(m.state.vr[3].Get<u32>(0)==0);
+  CHECK(m.state.vr[9].Get<u8>(0)==127);
+  CHECK(m.state.vscr&1);
+  CHECK(m.state.cr.GetField(6)==2);
+  for(size_t i=0;i<16;++i)CHECK(m.state.vr[11].Get<u8>(i)==u8(31-i));
+  CHECK(m.state.vr[12].Get<u8>(0)==m.state.vr[1].Get<u8>(0));
+  CHECK(m.state.vr[13].Get<u8>(0)==m.state.vr[1].Get<u8>(0));
+  CHECK(m.state.vr[15].Get<u8>(7)==0xff);
+}
+
+void TestMemoryAndControl(PowerPC::CoreType core)
+{
+  Machine m(core,true);
+  for(size_t i=0;i<32;++i)m.memory[0x4000+i]=u8(0x80+i);
+  m.state.gpr[3]=0x4007;
+  m.state.gpr[4]=0x5003;
+  m.state.spr[256]=0x12345678;
+  m.Run({XV(103,1,0,3), XV(231,1,0,4), XV(6,2,0,3), X(339,5,0,0)|SPRField(256),
+         X(467,5,0,0)|SPRField(256), XV(342,0,3,4)});
+  for(size_t i=0;i<16;++i)
+  {
+    CHECK(m.state.vr[1].Get<u8>(i)==u8(0x80+i));
+    CHECK(m.memory[0x5000+i]==u8(0x80+i));
+    CHECK(m.state.vr[2].Get<u8>(i)==u8(7+i));
+  }
+  CHECK(m.state.gpr[5]==0x12345678);
+  CHECK(m.state.spr[256]==0x12345678);
+}
+
+void TestFloating(PowerPC::CoreType core)
+{
+  Machine m(core,true);
+  for(size_t i=0;i<4;++i)
+  {
+    m.state.vr[1].Set<u32>(i,std::bit_cast<u32>(1.5f));
+    m.state.vr[2].Set<u32>(i,std::bit_cast<u32>(2.0f));
+    m.state.vr[3].Set<u32>(i,std::bit_cast<u32>(0.5f));
+  }
+  m.Run({VX(10,4,1,2),VA(46,5,1,2,3),VX(198|1,6,4,4)});
+  CHECK(std::bit_cast<float>(m.state.vr[4].Get<u32>(0))==3.5f);
+  CHECK(std::bit_cast<float>(m.state.vr[5].Get<u32>(0))==2.75f);
+  CHECK(m.state.cr.GetField(6)==8);
+
+  m.state.vr[2].Set<u32>(0,1);
+  m.state.vr[3].Set<u32>(0,0);
+  m.state.vscr=0;
+  m.Run({VX(10,4,2,3)});
+  CHECK(m.state.vr[4].Get<u32>(0)==1);
+  m.state.vscr=0x10000;
+  m.Run({VX(10,4,2,3)});
+  CHECK(m.state.vr[4].Get<u32>(0)==0);
+}
+}
+
+int main()
+{
+  const PowerPC::CoreType cores[]={PowerPC::CoreType::Interpreter,PowerPC::CoreType::CachedInterpreter,
+#if defined(_M_X86_64) || defined(_M_ARM_64)
+                                   PowerPC::CoreType::JIT,
+#endif
+  };
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);}
+  return failures?1:0;
+}
