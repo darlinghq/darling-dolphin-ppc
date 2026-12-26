@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <bit>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include "Core/PowerPC/CPUContext.h"
 #include "Core/PowerPC/Host.h"
+#include "Core/PowerPC/HostFault.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 
@@ -39,6 +44,12 @@ constexpr u32 FADD(u32 fd, u32 fa, u32 fb)
 }
 constexpr u32 SPRField(u32 spr) { return ((spr&31)<<16)|(((spr>>5)&31)<<11); }
 constexpr u32 SC = 0x44000002;
+
+void HostFaultHandler(int signal, siginfo_t* info, void* context)
+{
+  if (!PowerPC::HandleHostFault(info->si_addr, context))
+    std::signal(signal, SIG_DFL);
+}
 
 class Host final : public PowerPC::Host
 {
@@ -219,6 +230,13 @@ void TestReviewCases(PowerPC::CoreType core)
   CHECK(m.state.vr[3].Get<u32>(0) == 0x80000000);
   CHECK(m.state.vr[5].Get<u32>(0) == 0x80000000);
   CHECK((m.state.vscr & 1) == 0);
+
+  m.state.vr[1].Set<u32>(0, 1);
+  m.state.vr[2].Set<u32>(0, 0xbf800000);
+  m.state.vr[4].Set<u32>(0, 0xff800000);
+  m.Run({VA(41, 3, 1, 2, 4), VX(1800, 5, 1, 4)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0xff800000);
+  CHECK(m.state.vr[5].Get<u32>(0) == 0xff800001);
 }
 
 void TestVectorFloatModeAndNaNs(PowerPC::CoreType core)
@@ -276,15 +294,78 @@ void TestLiveFPRsAcrossNativeVector(PowerPC::CoreType core)
   for (size_t i = 16; i <= 22; ++i)
     CHECK(std::bit_cast<double>(m.state.ps[i].PS0AsU64()) == 7.5);
 }
+
+void TestVectorFaults(PowerPC::CoreType core)
+{
+  constexpr size_t size = 0x10000;
+  constexpr u32 code = 0x1000;
+  constexpr u32 target = 0x8000;
+  constexpr u32 load_ops[] = {103, 359, 7, 39, 71};
+  constexpr u32 store_ops[] = {231, 487, 135, 167, 199};
+
+  const auto run_fault = [&](u32 op, bool store, bool read_only) {
+    u8* memory = static_cast<u8*>(
+        mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    CHECK(memory != MAP_FAILED);
+    if (memory == MAP_FAILED)
+      return;
+    std::memset(memory + target, 0x5a, 4096);
+    PowerPC::CPUContext context(reinterpret_cast<uintptr_t>(memory), core,
+                                PowerPC::CPUContext::DEFAULT_CODE_SIZE, true);
+    auto& state = context.GetPPCState();
+    auto& mmu = context.GetMMU();
+    Host host;
+    host.context = &context;
+    context.SetHost(&host);
+    CHECK(context.SetInterpretedHits(0));
+    mmu.Write<u32>(XV(op, 1, 0, 3), code);
+    mmu.Write<u32>(SC, code + 4);
+    state.pc = code;
+    state.gpr[3] = target + 3;
+    FillBytes(state.vr[1], 0x90);
+    const PowerPC::VectorRegister before = state.vr[1];
+    if (read_only)
+      CHECK(mprotect(memory + target, 4096, PROT_READ) == 0);
+    else
+      CHECK(munmap(memory + target, 4096) == 0);
+    context.Run(host, 20);
+    CHECK(host.exceptions == 1);
+    CHECK((host.exception_bits & EXCEPTION_DSI) != 0);
+    CHECK(state.spr[SPR_DAR] >= target && state.spr[SPR_DAR] < target + 16);
+    if (!store)
+      CHECK(std::memcmp(&before, &state.vr[1], sizeof(before)) == 0);
+    if (read_only)
+    {
+      CHECK(mprotect(memory + target, 4096, PROT_READ | PROT_WRITE) == 0);
+      for (size_t i = 0; i < 16; ++i)
+        CHECK(memory[target + i] == 0x5a);
+    }
+    munmap(memory, size);
+  };
+
+  for (const u32 op : load_ops)
+    run_fault(op, false, false);
+  for (const u32 op : store_ops)
+  {
+    run_fault(op, true, false);
+    run_fault(op, true, true);
+  }
+}
 }
 
 int main()
 {
+  struct sigaction action = {};
+  action.sa_sigaction = HostFaultHandler;
+  action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, nullptr);
+  sigaction(SIGBUS, &action, nullptr);
   const PowerPC::CoreType cores[]={PowerPC::CoreType::Interpreter,PowerPC::CoreType::CachedInterpreter,
 #if defined(_M_X86_64) || defined(_M_ARM_64)
                                    PowerPC::CoreType::JIT,
 #endif
   };
-  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestLiveFPRsAcrossNativeVector(core);}
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);}
   return failures?1:0;
 }

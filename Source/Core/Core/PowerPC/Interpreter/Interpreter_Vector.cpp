@@ -375,8 +375,8 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     case 36: case 37: case 38: case 39: case 40: case 41:
       for (size_t i = 0; i < 4; ++i)
       {
-        int64_t sum = opcode == 38 || opcode == 39 ? c.Get<u32>(i) :
-                                                     static_cast<s32>(c.Get<u32>(i));
+        int64_t sum = opcode == 38 || opcode == 39 ? int64_t(c.Get<u32>(i)) :
+                                                     int64_t(static_cast<s32>(c.Get<u32>(i)));
         if (opcode == 36 || opcode == 37)
         {
           sum = c.Get<u32>(i);
@@ -605,7 +605,13 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     const bool nj=state.vscr&VSCR_NJ;
     for(size_t i=0;i<4;++i)
     {
-      const float x=GetFloat(b,i,nj);
+      const u32 xb=FloatBits(b,i,nj);
+      if(IsNaNBits(xb))
+      {
+        SetFloatBits(r,i,QuietNaN(xb),nj);
+        continue;
+      }
+      const float x=std::bit_cast<float>(xb);
       float y;
       switch(opcode){case 266:y=1.0f/x;break;case 330:y=1.0f/std::sqrt(x);break;
       case 394:y=std::exp2(x);break;case 458:y=std::log2(x);break;
@@ -676,7 +682,7 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
   case 1544: case 1800:
     for(size_t i=0;i<4;++i)
     {
-      int64_t sum=opcode==1544?b.Get<u32>(i):static_cast<s32>(b.Get<u32>(i));
+      int64_t sum=opcode==1544?int64_t(b.Get<u32>(i)):int64_t(static_cast<s32>(b.Get<u32>(i)));
       for(size_t j=0;j<4;++j)sum+=opcode==1544?a.Get<u8>(i*4+j):static_cast<s8>(a.Get<u8>(i*4+j));
       if(opcode==1544)
       {
