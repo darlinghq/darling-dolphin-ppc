@@ -184,6 +184,35 @@ void Jit64::ComputeCRSO(X64Reg cr_reg, bool preserve_flags)
   }
 }
 
+// Stores cr_reg, a result or compare difference (zero, or a value with the sign of the outcome that
+// bit 59 does not change), as CR field crf with XER[SO] copied in. The architecture requires CR[SO]
+// to be XER[SO] after every compare and record form, so the copy cannot be dropped. SO is almost
+// never set, though: the copy is on the cold path, and the hot path needs no PUSHF/POPF and no
+// conversion of a zero, which is only needed so that SO in bit 59 does not make it GT.
+// cr_reg keeps its sign and whether it is zero, so TEST(64, cr_reg, cr_reg) afterwards gives the
+// flags of the compare. Clobbers the host's flags: not while the carry is in them.
+void Jit64::StoreCRWithSO(u32 crf, X64Reg cr_reg)
+{
+  ASSERT(js.carryFlag == CarryFlag::InPPCState);
+
+  BTR(64, R(cr_reg), Imm8(PowerPC::CR_EMU_SO_BIT));
+  TEST(8, PPCSTATE(xer_so_ov), Imm8(XER_SO_MASK));
+  FixupBranch so_set = J_CC(CC_NZ, Jump::Near);
+  MOV(64, PPCSTATE_CR(crf), R(cr_reg));
+  const u8* const done = GetCodePtr();
+
+  SwitchToFarCode();
+  SetJumpTarget(so_set);
+  // A zero needs bit 63, or SO in bit 59 would make it GT (Interpreter::Helper_UpdateCR0)
+  MOV(64, R(RSCRATCH2), Imm64(1ULL << 63));
+  TEST(64, R(cr_reg), R(cr_reg));
+  CMOVcc(64, RSCRATCH2, R(cr_reg), CC_NZ);
+  BTS(64, R(RSCRATCH2), Imm8(PowerPC::CR_EMU_SO_BIT));
+  MOV(64, PPCSTATE_CR(crf), R(RSCRATCH2));
+  JMP(done, true);
+  SwitchToNearCode();
+}
+
 void Jit64::StoreImmediateCR(u32 crf, s64 value)
 {
   const u64 cr_base =
@@ -234,8 +263,16 @@ void Jit64::ComputeRC(preg_t preg, bool needs_test, bool needs_sext)
     MOV(64, R(RSCRATCH), arg);
 
   const bool merge_branch = CheckMergedBranch(0);
-  ComputeCRSO(RSCRATCH, js.carryFlag != CarryFlag::InPPCState || (merge_branch && !needs_test));
-  MOV(64, PPCSTATE_CR(0), R(RSCRATCH));
+  if (js.carryFlag == CarryFlag::InPPCState)
+  {
+    StoreCRWithSO(0, RSCRATCH);
+    needs_test = true;  // the caller's flags are gone
+  }
+  else
+  {
+    ComputeCRSO(RSCRATCH, true);  // the carry is in the host's flags
+    MOV(64, PPCSTATE_CR(0), R(RSCRATCH));
+  }
 
   if (merge_branch)
   {
@@ -631,8 +668,15 @@ void Jit64::cmpXX(UGeckoInstruction inst)
     RegCache::Realize(Ra);
 
     MOVZX(64, 32, RSCRATCH, Ra);
-    ComputeCRSO(RSCRATCH, false);
-    MOV(64, PPCSTATE_CR(crf), R(RSCRATCH));
+    if (js.carryFlag == CarryFlag::InPPCState)
+    {
+      StoreCRWithSO(crf, RSCRATCH);
+    }
+    else
+    {
+      ComputeCRSO(RSCRATCH, false);
+      MOV(64, PPCSTATE_CR(crf), R(RSCRATCH));
+    }
     if (merge_branch)
     {
       TEST(64, Ra, Ra);
@@ -688,11 +732,20 @@ void Jit64::cmpXX(UGeckoInstruction inst)
 
   if (imm_comparand == u32(0))
   {
-    // Place the comparison next to the branch for macro-op fusion
-    if (merge_branch)
-      TEST(64, R(input), R(input));
-    ComputeCRSO(input, merge_branch);
-    MOV(64, PPCSTATE_CR(crf), R(input));
+    if (js.carryFlag == CarryFlag::InPPCState)
+    {
+      StoreCRWithSO(crf, input);
+      if (merge_branch)
+        TEST(64, R(input), R(input));
+    }
+    else
+    {
+      // Place the comparison next to the branch for macro-op fusion
+      if (merge_branch)
+        TEST(64, R(input), R(input));
+      ComputeCRSO(input, merge_branch);
+      MOV(64, PPCSTATE_CR(crf), R(input));
+    }
   }
   else
   {
@@ -715,8 +768,18 @@ void Jit64::cmpXX(UGeckoInstruction inst)
     }
 
     SUB(64, R(input), comparand);
-    ComputeCRSO(input, merge_branch);
-    MOV(64, PPCSTATE_CR(crf), R(input));
+    if (js.carryFlag == CarryFlag::InPPCState)
+    {
+      StoreCRWithSO(crf, input);
+      // The difference of two extended 32-bit values does not overflow: its sign and zero are the compare's
+      if (merge_branch)
+        TEST(64, R(input), R(input));
+    }
+    else
+    {
+      ComputeCRSO(input, merge_branch);
+      MOV(64, PPCSTATE_CR(crf), R(input));
+    }
   }
 
   if (merge_branch)

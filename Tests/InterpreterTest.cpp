@@ -319,6 +319,116 @@ void TestSummaryOverflowInCR()
   }
 }
 
+// XER[SO] as the instructions set and clear it reaches CR[SO] of the compares and record forms that
+// follow, each with a branch on every bit of its field
+void TestSummaryOverflowSetByInstructions()
+{
+  constexpr u32 OE = 512;
+  const auto addi_rc = [](u32 ra, u32 rs, u32 uimm) { return D(28, rs, ra, s32(uimm)); };
+  constexpr u32 XER = 1;
+  struct Source
+  {
+    u32 code;
+    u32 xer_field;  // the field that mcrxr then reads: SO, OV, CA
+  };
+  // r14 = 0x7fffffff, r15 = 1, r16 = 0x80000000, r17 = 0x40000000, r18 = 0xa0000000
+  const Source sources[] = {
+      {X(266 | OE, 20, 14, 15), 0xc},  // addo
+      {X(40 | OE, 20, 15, 16), 0xc},   // subfo
+      {X(235 | OE, 20, 17, 17), 0xc},  // mullwo
+      {X(104 | OE, 20, 16, 0), 0xc},   // nego
+      {X(491 | OE, 20, 14, 0), 0xc},   // divwo by r0 = 0
+      {mtspr(XER, 18), 0xa},           // mtxer: SO and CA
+  };
+  // The compares and record forms on the value in r8, and the result whose sign they give
+  struct Form
+  {
+    u32 code;
+    u32 crf;
+    s64 (*result)(s32);
+  };
+  const auto same = [](s32 v) -> s64 { return v; };
+  const auto twice = [](s32 v) -> s64 { return s32(u32(v) * 2); };
+  const auto negated = [](s32 v) -> s64 { return s32(0u - u32(v)); };
+  const auto low_byte = [](s32 v) -> s64 { return v & 0xff; };
+  const auto unsigned_value = [](s32 v) -> s64 { return u32(v); };
+  const Form forms[] = {
+      {cmpw(1, 8, 0), 1, same},
+      {cmplw(2, 8, 0), 2, unsigned_value},
+      {cmpwi(3, 8, 0), 3, same},
+      {cmpwi(5, 8, -7), 5, [](s32 v) -> s64 { return s64(v) + 7; }},
+      {cmplwi(6, 8, 0), 6, unsigned_value},
+      {X(266, 4, 8, 8, true), 0, twice},   // add.
+      {X(104, 4, 8, 0, true), 0, negated},  // neg.
+      {addi_rc(4, 8, 0xff), 0, low_byte},   // andi.
+      {rlwinm(4, 8, 0, 0, 31) | 1, 0, same},
+  };
+  for (const Source& source : sources)
+  {
+    for (const s32 value : {0, 5, -5})
+    {
+      for (const Form& form : forms)
+      {
+        // r12 collects the set bits of the field with XER[SO] set, r13 after mcrxr cleared it.
+        // Each branch needs its own compare: the JIT merges a compare with the branch after it.
+        std::vector<u32> code{source.code};
+        const auto record = [&](u32 reg) {
+          for (u32 bit = 0; bit < 4; bit++)
+          {
+            code.push_back(form.code);
+            code.push_back(bc(4, form.crf * 4 + bit, 8));  // past the ori if the bit is clear
+            code.push_back(ori(reg, reg, 8u >> bit));
+          }
+          code.push_back(form.code);
+          code.push_back(mfcr(reg + 9));
+        };
+        record(12);
+        code.push_back(X(512, 4 << 2, 0, 0));  // mcrxr cr4
+        code.push_back(mfcr(23));
+        record(13);
+
+        Machine m;
+        m.state.gpr[8] = u32(value);
+        m.state.gpr[14] = 0x7fffffffu;
+        m.state.gpr[15] = 1;
+        m.state.gpr[16] = 0x80000000u;
+        m.state.gpr[17] = 0x40000000u;
+        m.state.gpr[18] = 0xa0000000u;
+        m.Run(code);
+        const s64 result = form.result(value);
+        const u32 sign = result < 0 ? 8u : result > 0 ? 4u : 2u;
+        const u32 shift = 28 - form.crf * 4;
+        CHECK_EQ(m.state.gpr[12], sign | 1);
+        CHECK_EQ((m.state.gpr[21] >> shift) & 0xf, sign | 1);
+        CHECK_EQ((m.state.gpr[23] >> 12) & 0xf, source.xer_field);
+        CHECK_EQ(m.state.gpr[13], sign);
+        CHECK_EQ((m.state.gpr[22] >> shift) & 0xf, sign);
+      }
+    }
+  }
+
+  // One translation of a compare and a record form meets XER[SO] clear, then set, then clear
+  Machine m;
+  const std::vector<u32> code{cmpw(1, 8, 9), X(266, 4, 8, 8, true), mfcr(10)};
+  m.Load(code);
+  for (const u32 xer_so_ov : {0u, 3u, 0u})
+  {
+    m.state.gpr[8] = 0;
+    m.state.gpr[9] = 0;
+    m.state.xer_so_ov = xer_so_ov;
+    m.RunLoaded(code.size(), 1000);
+    CHECK_EQ(m.state.gpr[10] >> 24, 0x22u | (xer_so_ov >> 1) * 0x11u);
+  }
+
+  // A compare between the two halves of a carry chain keeps the carry
+  Machine carry;
+  carry.state.gpr[8] = 0xffffffffu;
+  carry.state.xer_so_ov = 3;
+  carry.Run({X(10, 3, 8, 8), cmpw(1, 8, 9), X(138, 4, 9, 9), mfcr(10)});  // addc, adde
+  CHECK_EQ(carry.state.gpr[4], 1u);
+  CHECK_EQ((carry.state.gpr[10] >> 24) & 0xf, 9u);
+}
+
 // OV of divwuo is set by a zero divisor only, however large the quotient
 void TestUnsignedDivideOverflow()
 {
@@ -4759,6 +4869,7 @@ int main()
   const std::pair<const char*, void (*)()> tests[] = {
       {"IntegerArithmetic", TestIntegerArithmetic},
       {"SummaryOverflowInCR", TestSummaryOverflowInCR},
+      {"SummaryOverflowSetByInstructions", TestSummaryOverflowSetByInstructions},
       {"UnsignedDivideOverflow", TestUnsignedDivideOverflow},
       {"DivideByConstant", TestDivideByConstant},
       {"CarryAcrossDivide", TestCarryAcrossDivide},

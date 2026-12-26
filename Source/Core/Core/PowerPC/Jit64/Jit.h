@@ -117,6 +117,7 @@ public:
   void FinalizeCarry(bool ca);
   void FlushCarry();
   void ComputeCRSO(Gen::X64Reg cr_reg, bool preserve_flags);
+  void StoreCRWithSO(u32 crf, Gen::X64Reg cr_reg);
   void StoreImmediateCR(u32 crf, s64 value);
   void ComputeRC(preg_t preg, bool needs_test = true, bool needs_sext = true);
   void FinalizeImmediateRC(s32 value);
