@@ -109,6 +109,14 @@ struct PowerPCState
   u32 reserve_value = 0;
   bool reserve = false;
 
+  // Jit64's native arithmetic does not classify every result: it stores the result's bits here, and
+  // FPSCR[FPRF] in `fpscr` is stale until somebody needs it (FPRF_NOT_LAZY: it is not stale). The
+  // interpreter and the JIT write it into `fpscr` before an instruction that reads or partly writes
+  // FPRF, before every call to the host and at the end of a run. A result is never stored with the
+  // bits of FPRF_NOT_LAZY: only zero and normal numbers are.
+  static constexpr u64 FPRF_NOT_LAZY = ~u64{0};
+  u64 fprf_lazy = FPRF_NOT_LAZY;
+
 #ifdef _M_X86_64
   // This member exists only for the purpose of an assertion that its offset <= 0x100.
   std::tuple<> above_fits_in_first_0x100;
@@ -165,6 +173,20 @@ struct PowerPCState
   {
     xer_so_ov = (xer_so_ov & 0xFE) | static_cast<u32>(value);
     SetXER_SO(value);
+  }
+
+  // FPSCR as the guest sees it, and a write of all of it, for code outside the cores (which leave
+  // nothing pending in the state they show to it)
+  UReg_FPSCR GetFPSCR() const;
+  void SetFPSCR(u32 hex)
+  {
+    fpscr.Hex = hex;
+    fprf_lazy = FPRF_NOT_LAZY;
+  }
+  void MaterializeFPRF()
+  {
+    if (fprf_lazy != FPRF_NOT_LAZY)
+      SetFPSCR(GetFPSCR().Hex);
   }
 
   void UpdateFPRFDouble(double dvalue);

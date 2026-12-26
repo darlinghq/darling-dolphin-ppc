@@ -841,6 +841,152 @@ void TestFloatCompareReplacesFpcc()
   CHECK_EQ((u32(m.mmu.Read<u64>(DATA + 16)) >> 12) & 0xf, 4u);
 }
 
+// Keeps FPSCR[FPRF] as each call to the host finds it
+class FprfHost final : public PowerPC::Host
+{
+public:
+  explicit FprfHost(PowerPC::CPUContext& context_) : context(context_) {}
+  void SystemCall(PowerPC::PowerPCState& ppc_state, u32) override
+  {
+    if (ppc_state.pc == stop_pc)
+    {
+      ppc_state.npc = stop_pc;
+      context.Stop();
+      return;
+    }
+    seen.push_back(ppc_state.fpscr.FPRF);
+  }
+  void Exception(PowerPC::PowerPCState& ppc_state) override
+  {
+    seen.push_back(ppc_state.fpscr.FPRF);
+    ppc_state.Exceptions = 0;
+    ppc_state.npc = ppc_state.pc + 4;
+  }
+  u64 TimeBase() override
+  {
+    seen.push_back(context.GetPPCState().fpscr.FPRF);
+    return 0;
+  }
+  void InvalidateInstructionCache(u32) override
+  {
+    seen.push_back(context.GetPPCState().fpscr.FPRF);
+  }
+  PowerPC::CPUContext& context;
+  u32 stop_pc = 0;
+  std::vector<u32> seen;
+};
+
+// A core may put off classifying a result, but everything that can see FPSCR[FPRF] sees the class
+// of the last one: the instructions that read it or write part of it, the calls to the host, and
+// the state after a run
+void TestFprfAfterArithmetic()
+{
+  constexpr u32 PN = 0x04, NZ = 0x12, FL = 0x08;
+  const auto mtfsb0 = [](u32 bit) { return (63u << 26) | (bit << 21) | (70u << 1); };
+  const auto mtfsb1 = [](u32 bit) { return (63u << 26) | (bit << 21) | (38u << 1); };
+  const auto mtfsf = [](u32 fm, u32 fb) {
+    return (63u << 26) | (fm << 17) | (fb << 11) | (711u << 1);
+  };
+  const auto mcrfs = [](u32 crfd, u32 crfs) {
+    return (63u << 26) | (crfd << 23) | (crfs << 18) | (64u << 1);
+  };
+  const auto fcmpo = [](u32 crfd, u32 fa, u32 fb) { return fcmpu(crfd, fa, fb) | (32u << 1); };
+
+  Machine m;
+  const u64 data[] = {std::bit_cast<u64>(1.0), std::bit_cast<u64>(2.0), std::bit_cast<u64>(-1.0),
+                      0, 0x8000 /* FPSCR with FL */, 0x7fffffffffffffffull /* a NaN */};
+  for (u32 i = 0; i < std::size(data); i++)
+    m.mmu.Write<u64>(data[i], DATA + 8 * i);
+  const std::vector<u32> load = {li(4, DATA),    lfd(1, 0, 4),   lfd(2, 8, 4),  lfd(6, 16, 4),
+                                 lfd(7, 24, 4),  lfd(8, 32, 4),  lfd(12, 40, 4)};
+  const auto run = [&](std::vector<u32> code) {
+    code.insert(code.begin(), load.begin(), load.end());
+    m.state.fpscr.Hex = 0;
+    m.Run(code);
+    return u32(m.state.fpscr.FPRF);
+  };
+
+  // The state after a run, for each kind of operation
+  CHECK_EQ(run({fadd(3, 1, 2)}), PN);
+  CHECK_EQ(run({fmul(3, 7, 6)}), NZ);
+  CHECK_EQ(run({fmadd(3, 1, 2, 1)}), PN);
+  CHECK_EQ(run({fadds(3, 1, 2)}), PN);
+  CHECK_EQ(run({fmuls(3, 7, 6)}), NZ);
+  CHECK_EQ(run({fsqrt(3, 2)}), PN);
+  CHECK_EQ(run({frsp(3, 2)}), PN);
+
+  // Reads
+  run({fadd(3, 1, 2), mffs(9), stfd(9, 64, 4)});
+  CHECK_EQ((u32(m.mmu.Read<u64>(DATA + 64)) >> 12) & 0x1f, PN);
+  run({fadd(3, 1, 2), mcrfs(1, 4), mfcr(10)});
+  CHECK_EQ((m.state.gpr[10] >> 24) & 0xf, 4u);
+  // Partial writes: the final state is the write's, on top of the class of the result
+  CHECK_EQ(run({fadd(3, 1, 2), mtfsb0(17)}), 0u);
+  CHECK_EQ(run({fadd(3, 1, 2), mtfsb1(16)}), FL | PN);
+  CHECK_EQ(run({fadd(3, 1, 2), mtfsfi(4, 1)}), 1u);
+  CHECK_EQ(run({fadd(3, 1, 2), mtfsf(0x08, 8)}), FL);
+  // A compare replaces FPCC and keeps the result's class bit, which -0 has
+  CHECK_EQ(run({fmul(3, 7, 6), fcmpu(0, 1, 2)}), 0x10 | FL);
+  CHECK_EQ(run({fmul(3, 7, 6), fcmpo(0, 1, 2)}), 0x10 | FL);
+  CHECK_EQ(run({fadds(3, 1, 2), fcmpu(0, 1, 2), mffs(9)}), FL);
+  // A result after a pending one replaces it
+  CHECK_EQ(run({fmul(3, 7, 6), fadd(3, 1, 2), mffs(9)}), PN);
+
+  // Calls to the host
+  FprfHost host(m.context);
+  m.context.SetHost(&host);
+  const auto calls = [&](const std::vector<u32>& code) {
+    std::vector<u32> all = load;
+    all.insert(all.end(), code.begin(), code.end());
+    m.Load(all);
+    host.seen.clear();
+    host.stop_pc = m.code_start + u32(all.size()) * 4;
+    m.state.fpscr.Hex = 0;
+    m.state.pc = m.code_start;
+    CHECK_EQ(m.context.Run(host, 10000) == PowerPC::RunEnd::Stop, true);
+  };
+  // sc, mftb and icbi, and a program exception (the word 0)
+  for (const u32 call : {SC, mftb(9, 268), icbi(0, 4), 0u})
+  {
+    calls({fadd(3, 1, 2), call});
+    CHECK_EQ(host.seen.size(), size_t{1});
+    CHECK_EQ(host.seen.empty() ? 0 : host.seen[0], PN);
+  }
+  m.context.SetHost(&m.host);
+
+  // A run that ends on its budget, in a loop
+  m.Load({li(4, DATA), lfd(1, 0, 4), lfd(2, 8, 4), fadd(3, 1, 2), b(-4)});
+  m.state.fpscr.Hex = 0;
+  m.state.pc = m.code_start;
+  CHECK_EQ(m.context.Run(m.host, 100) == PowerPC::RunEnd::Budget, true);
+  CHECK_EQ(u32(m.state.fpscr.FPRF), PN);
+
+  // GetFPSCR and SetFPSCR
+  m.state.fprf_lazy = std::bit_cast<u64>(-0.0);
+  CHECK_EQ(u32(m.state.GetFPSCR().FPRF), NZ);
+  m.state.SetFPSCR(0);
+  CHECK_EQ(u32(m.state.GetFPSCR().Hex), 0u);
+
+  // A NaN in frC whose rounding to 25 bits carries out of it: as the interpreter has it
+  const PowerPC::CoreType core = g_core;
+  g_core = PowerPC::CoreType::Interpreter;
+  Machine interpreted;
+  g_core = core;
+  for (u32 i = 0; i < std::size(data); i++)
+    interpreted.mmu.Write<u64>(data[i], DATA + 8 * i);
+  for (const u32 code :
+       {fmadds(3, 1, 12, 2), fmadds(3, 7, 12, 2), fmuls(3, 1, 12), fmuls(3, 7, 12)})
+  {
+    run({code});
+    std::vector<u32> all = load;
+    all.push_back(code);
+    interpreted.state.fpscr.Hex = 0;
+    interpreted.Run(all);
+    CHECK_EQ(m.state.ps[3].PS0AsU64(), interpreted.state.ps[3].PS0AsU64());
+    CHECK_EQ(u32(m.state.fpscr.Hex), u32(interpreted.state.fpscr.Hex));
+  }
+}
+
 // A NaN in frC of a single multiply is the result, also one whose rounding to 25 bits would carry
 // out of the fraction. Quieted, and without the bits a single does not have (Book I 4.3.2, 4.6.5).
 void TestSingleMultiplyNaNInFrC()
@@ -4957,6 +5103,7 @@ int main()
       {"FloatingPoint", TestFloatingPoint},
       {"SquareRoot", TestSquareRoot},
       {"FloatCompareReplacesFpcc", TestFloatCompareReplacesFpcc},
+      {"FprfAfterArithmetic", TestFprfAfterArithmetic},
       {"SingleMultiplyNaNInFrC", TestSingleMultiplyNaNInFrC},
       {"RoundingModes", TestRoundingModes},
       {"FrspOverflowUnderflow", TestFrspOverflowUnderflow},
