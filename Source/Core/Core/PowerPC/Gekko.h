@@ -394,7 +394,10 @@ union UReg_MSR
   BitField<16, 1, u32> ILE;
   BitField<17, 1, u32> reserved_3;
   BitField<18, 1, u32> POW;
-  BitField<19, 13, u32> reserved_4;
+  BitField<19, 6, u32> reserved_4;
+  // AltiVec facility available. This is architecture bit 6 (PowerPC numbers bits from the MSB).
+  BitField<25, 1, u32> VEC;
+  BitField<26, 6, u32> reserved_5;
 
   u32 Hex = 0;
 

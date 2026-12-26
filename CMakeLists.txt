@@ -36,6 +36,7 @@ set(DOLPHIN_PPC_SOURCES
 	Source/Core/Core/PowerPC/Interpreter/Interpreter_LoadStore.cpp
 	Source/Core/Core/PowerPC/Interpreter/Interpreter_SystemRegisters.cpp
 	Source/Core/Core/PowerPC/Interpreter/Interpreter_Tables.cpp
+	Source/Core/Core/PowerPC/Interpreter/Interpreter_Vector.cpp
 	Source/Core/Core/PowerPC/JitCommon/JitBase.cpp
 	Source/Core/Core/PowerPC/JitCommon/JitCache.cpp
 )

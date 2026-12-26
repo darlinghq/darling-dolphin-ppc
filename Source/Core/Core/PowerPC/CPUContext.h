@@ -40,7 +40,7 @@ public:
   // JitArm64 all four regions (two near, two far), so a block must fit in a quarter of it (the
   // interpreter has none).
   explicit CPUContext(uintptr_t mmu_base, CoreType core = CoreType::Interpreter,
-                      size_t code_size = DEFAULT_CODE_SIZE);
+                      size_t code_size = DEFAULT_CODE_SIZE, bool enable_altivec = false);
   CPUContext(const CPUContext&) = delete;
   CPUContext& operator=(const CPUContext&) = delete;
   ~CPUContext();

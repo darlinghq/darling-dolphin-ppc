@@ -72,7 +72,7 @@ void ReportFallback(const char* what, bool mapping_failed, int error, size_t req
 }
 }  // namespace
 
-CPUContext::CPUContext(uintptr_t mmu_base, CoreType core, size_t code_size)
+CPUContext::CPUContext(uintptr_t mmu_base, CoreType core, size_t code_size, bool enable_altivec)
     : m_mmu(mmu_base, m_ppc_state), m_interpreter(m_ppc_state, m_mmu), m_core(core)
 {
   // A panic alert means the core's own invariants broke (for example, no executable memory), and
@@ -81,6 +81,8 @@ CPUContext::CPUContext(uintptr_t mmu_base, CoreType core, size_t code_size)
   std::call_once(abort_on_panic, [] { Common::SetAbortOnPanicAlert(true); });
   m_ppc_state.msr.PR = 1;
   m_ppc_state.msr.FP = 1;
+  m_ppc_state.msr.VEC = enable_altivec;
+  m_ppc_state.has_altivec = enable_altivec;
   m_ppc_state.mem_ptr = m_mmu.HostAddress(0);
 
   switch (core)

@@ -33,7 +33,7 @@ class MMU
 public:
   // The widest guest access, in bytes (lfd, stfd). A fault at base + 2^32 + n, n < MAX_ACCESS, is a
   // straddling access's: the JIT's fastmem filters accept it and the slow path wraps it.
-  static constexpr uintptr_t MAX_ACCESS = 8;
+  static constexpr uintptr_t MAX_ACCESS = 16;
 
   // `ppc_state` is the state of the thread that uses this view: the accesses of the JIT's slow path
   // raise a DSI in it when the host faults.
