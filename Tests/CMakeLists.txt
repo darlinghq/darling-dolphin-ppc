@@ -13,6 +13,16 @@ target_link_libraries(dolphin-ppc-vector-test PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-vector-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 add_test(NAME vector COMMAND dolphin-ppc-vector-test)
 
+add_executable(dolphin-ppc-vector-differential VectorDifferential.cpp)
+target_link_libraries(dolphin-ppc-vector-differential PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-differential PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME vector-oracle
+	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_altivec_oracle.py
+		$<TARGET_FILE:dolphin-ppc-vector-differential>
+		${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle.tsv
+		${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle-cases.bin)
+
 add_executable(dolphin-ppc-diff-test DiffTest.cpp DiffGroups.cpp DiffBranch.cpp DiffLoadStore.cpp DiffSysReg.cpp DiffFP.cpp DiffFPArith.cpp DiffFPConv.cpp DiffFPSCR.cpp)
 target_link_libraries(dolphin-ppc-diff-test PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-diff-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
