@@ -100,6 +100,33 @@ Kernel VectorStrlenLoop()
           [](u64 n) { return 1 + 2 * n; }, [](u64 n) { return n; }, {}, true, true};
 }
 
+Kernel ScalarMemcpyLoop()
+{
+  return {"smemcpy", {mtspr(SPR_CTR, 3), li(5, SRC), li(6, DST), lwz(7, 0, 5), stw(7, 0, 6),
+                       bdnz(-8), SC},
+          6, [](u64 n) { return 3 + 3 * n; }, [](u64 n) { return n; }};
+}
+
+Kernel ScalarSaxpyLoop()
+{
+  return {"ssaxpy", {mtspr(SPR_CTR, 3), li(4, FP_DATA), lfd(1, 0, 4), lfd(2, 8, 4),
+                      lfd(3, 16, 4), fmadds(1, 1, 2, 3), bdnz(-4), SC},
+          7, [](u64 n) { return 5 + 2 * n; }, [](u64 n) { return n; }};
+}
+
+Kernel ScalarBlendLoop()
+{
+  return {"sblend", {mtspr(SPR_CTR, 3), li(4, 0x5555), li(5, 0x3333), li(6, 0x0f0f),
+                      X(28, 7, 4, 6), X(60, 8, 5, 6), X(444, 7, 7, 8), bdnz(-12), SC},
+          8, [](u64 n) { return 4 + 4 * n; }, [](u64 n) { return n; }};
+}
+
+Kernel ScalarStrlenLoop()
+{
+  return {"sstrlen", {mtspr(SPR_CTR, 3), li(4, 0x55), li(5, 0x55), cmpw(6, 4, 5), bdnz(-4), SC},
+          5, [](u64 n) { return 3 + 2 * n; }, [](u64 n) { return n; }};
+}
+
 // sum, rotate, compare, branch: 5 instructions per iteration
 Kernel IntegerLoop()
 {
@@ -520,7 +547,9 @@ int main(int argc, char** argv)
                                        FloatLoop(),   FloatSingleLoop(), FloatConvLoop(),
                                        IcbiLoop(),    IsyncLoop(),       IndirectCallLoop(),
                                        RecursionLoop(), VtableLoop(),    VectorMemcpyLoop(),
-                                       VectorSaxpyLoop(), VectorBlendLoop(), VectorStrlenLoop()};
+                                       VectorSaxpyLoop(), VectorBlendLoop(), VectorStrlenLoop(),
+                                       ScalarMemcpyLoop(), ScalarSaxpyLoop(), ScalarBlendLoop(),
+                                       ScalarStrlenLoop()};
   std::printf("%-6s %-12s %-9s %12s %10s %9s %8s %8s %9s\n", "kernel", "core", "mode",
               "guest insns", "time ms", "MIPS", "speedup", "blocks", "verified");
   const auto is_selected = [&](const Kernel& kernel) {
