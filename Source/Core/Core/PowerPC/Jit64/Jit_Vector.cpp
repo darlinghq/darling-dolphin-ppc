@@ -370,10 +370,12 @@ void Jit64::vector_op(UGeckoInstruction inst)
 
   if (record && comparison)
   {
-    PMOVMSKB(RSCRATCH, R(XMM0));
     if (bounds_comparison)
     {
-      TEST(32, R(RSCRATCH), R(RSCRATCH));
+      PXOR(XMM1, R(XMM1));
+      PCMPEQD(XMM1, R(XMM0));
+      PMOVMSKB(RSCRATCH, R(XMM1));
+      CMP(32, R(RSCRATCH), Imm32(0xffff));
       FixupBranch out_of_bounds = J_CC(CC_NE, Jump::Near);
       MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(2)));
       MOV(64, PPCSTATE_CR(6), R(RSCRATCH2));
@@ -385,6 +387,7 @@ void Jit64::vector_op(UGeckoInstruction inst)
     }
     else
     {
+      PMOVMSKB(RSCRATCH, R(XMM0));
       CMP(32, R(RSCRATCH), Imm32(0xffff));
       FixupBranch not_all = J_CC(CC_NE, Jump::Near);
       MOV(64, R(RSCRATCH2), Imm64(PowerPC::ConditionRegister::PPCToInternal(8)));
