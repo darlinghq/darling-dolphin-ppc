@@ -429,6 +429,25 @@ void TestSummaryOverflowSetByInstructions()
   CHECK_EQ((carry.state.gpr[10] >> 24) & 0xf, 9u);
 }
 
+// A rotate mask with MB > ME includes bit 0, so the result of rlwinm. can be negative in CR0
+void TestRotateWrappingMaskRecord()
+{
+  struct Case
+  {
+    u32 value, sh, expected_field;
+  };
+  for (const Case& c : {Case{0x80000000u, 0, 8}, Case{1, 0, 4}, Case{0x0ffffff0u, 0, 2},
+                        Case{0x08000000u, 4, 8}, Case{0x10000000u, 4, 4}})
+  {
+    Machine m;
+    m.state.gpr[8] = c.value;
+    // the branch on LT, merged with the record form, skips the ori
+    m.Run({rlwinm(4, 8, c.sh, 28, 3) | 1, bc(12, 0, 8), ori(5, 5, 1), mfcr(10)});
+    CHECK_EQ(m.state.gpr[10] >> 28, c.expected_field);
+    CHECK_EQ(m.state.gpr[5], c.expected_field == 8 ? 0u : 1u);
+  }
+}
+
 // OV of divwuo is set by a zero divisor only, however large the quotient
 void TestUnsignedDivideOverflow()
 {
@@ -4870,6 +4889,7 @@ int main()
       {"IntegerArithmetic", TestIntegerArithmetic},
       {"SummaryOverflowInCR", TestSummaryOverflowInCR},
       {"SummaryOverflowSetByInstructions", TestSummaryOverflowSetByInstructions},
+      {"RotateWrappingMaskRecord", TestRotateWrappingMaskRecord},
       {"UnsignedDivideOverflow", TestUnsignedDivideOverflow},
       {"DivideByConstant", TestDivideByConstant},
       {"CarryAcrossDivide", TestCarryAcrossDivide},
