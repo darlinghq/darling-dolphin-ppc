@@ -712,6 +712,44 @@ void TestFloatCompareReplacesFpcc()
   CHECK_EQ((u32(m.mmu.Read<u64>(DATA + 16)) >> 12) & 0xf, 4u);
 }
 
+// A NaN in frC of a single multiply is the result, also one whose rounding to 25 bits would carry
+// out of the fraction. Quieted, and without the bits a single does not have (Book I 4.3.2, 4.6.5).
+void TestSingleMultiplyNaNInFrC()
+{
+  constexpr u64 ONE = 0x3ff0000000000000ull, ZERO = 0;
+  constexpr u32 VXSNAN = 0x01000000, FPRF_QNAN = 0x11;
+  struct Case
+  {
+    u64 c;
+    u64 result;
+    u32 vxsnan;
+  };
+  const Case cases[] = {
+      {0x7fffffffffffffffull, 0x7fffffffe0000000ull, 0},
+      {0xffffffffffffffffull, 0xffffffffe0000000ull, 0},
+      {0x7ff7ffffffffffffull, 0x7fffffffe0000000ull, VXSNAN},
+  };
+  Machine m;
+  for (const auto& [c, result, vxsnan] : cases)
+  {
+    for (const u64 a : {ONE, ZERO})
+    {
+      m.mmu.Write<u64>(a, DATA);
+      m.mmu.Write<u64>(ONE, DATA + 8);
+      m.mmu.Write<u64>(c, DATA + 16);
+      for (const u32 code : {fmuls(3, 1, 4), fmadds(3, 1, 4, 2), fmsubs(3, 1, 4, 2),
+                             fnmadds(3, 1, 4, 2), fnmsubs(3, 1, 4, 2)})
+      {
+        m.state.fpscr.Hex = 0;
+        m.Run({li(5, DATA), lfd(1, 0, 5), lfd(2, 8, 5), lfd(4, 16, 5), code});
+        CHECK_EQ(m.state.ps[3].PS0AsU64(), result);
+        CHECK_EQ(u32(m.state.fpscr.FPRF), FPRF_QNAN);
+        CHECK_EQ(m.state.fpscr.Hex & VXSNAN, vxsnan);
+      }
+    }
+  }
+}
+
 // FPSCR[RN] must reach the host's own floating-point rounding, which the interpreter's arithmetic
 // uses, and FPSCR[NI] its flush to zero.
 void TestRoundingModes()
@@ -3794,19 +3832,23 @@ void TestColdOverCapacity()
   TestHost host;
   host.context = &context;
   context.SetHost(&host);
-  const u32 end = CODE + 4 * PAGES;
+  // The caller is a loop of indirect calls: a bl does not reach across this much code
+  const u32 end = CODE + 20;
   host.stop_pc = end;
   for (u32 page = 0; page < PAGES; page++)
   {
     const u32 function = FIRST + page * 0x1000;
     context.GetMMU().Write<u32>(addi(3, 3, 1), function);
     context.GetMMU().Write<u32>(BLR, function + 4);
-    context.GetMMU().Write<u32>(bl(s32(function - (CODE + 4 * page))), CODE + 4 * page);
   }
-  context.GetMMU().Write<u32>(SC, end);
+  const u32 caller[] = {mtspr(SPR_CTR, 5), BCTRL, addi(5, 5, 0x1000), cmplw(0, 5, 6), bc(12, 0, -16), SC};
+  for (u32 n = 0; n < std::size(caller); n++)
+    context.GetMMU().Write<u32>(caller[n], CODE + 4 * n);
   for (u32 round = 0; round <= HITS; round++)
   {
     context.GetPPCState().gpr[3] = 0;
+    context.GetPPCState().gpr[5] = FIRST;
+    context.GetPPCState().gpr[6] = FIRST + PAGES * 0x1000;
     context.GetPPCState().pc = CODE;
     CHECK_EQ(context.Run(host, 1000000) == PowerPC::RunEnd::Stop, true);
     CHECK_EQ(context.GetPPCState().gpr[3], PAGES);
@@ -4784,6 +4826,7 @@ int main()
       {"FloatingPoint", TestFloatingPoint},
       {"SquareRoot", TestSquareRoot},
       {"FloatCompareReplacesFpcc", TestFloatCompareReplacesFpcc},
+      {"SingleMultiplyNaNInFrC", TestSingleMultiplyNaNInFrC},
       {"RoundingModes", TestRoundingModes},
       {"FrspOverflowUnderflow", TestFrspOverflowUnderflow},
       {"NonIeeeDenormalInputs", TestNonIeeeDenormalInputs},
