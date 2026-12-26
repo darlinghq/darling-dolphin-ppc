@@ -3,6 +3,9 @@
 
 #include "Core/PowerPC/Jit64/Jit.h"
 
+#include <array>
+
+#include "Common/CPUDetect.h"
 #include "Common/x64Emitter.h"
 #include "Core/PowerPC/Jit64Common/Jit64PowerPCState.h"
 #include "Core/PowerPC/VectorOpcodes.h"
@@ -10,6 +13,19 @@
 using namespace Gen;
 
 #define PPCSTATE_VR(i) MDisp(RPPCSTATE, PPCSTATE_OFF_ARRAY(vr, i))
+
+namespace
+{
+alignas(16) constexpr std::array<u8, 16> s_low_nibble = {0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f,
+                                                         0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f,
+                                                         0x0f, 0x0f, 0x0f, 0x0f};
+alignas(16) constexpr std::array<u8, 16> s_bit4 = {0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+                                                   0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+                                                   0x10, 0x10, 0x10, 0x10};
+alignas(16) constexpr std::array<u8, 16> s_high_bit = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                                       0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                                       0x80, 0x80, 0x80, 0x80};
+}  // namespace
 
 void Jit64::vector_op(UGeckoInstruction inst)
 {
@@ -28,6 +44,56 @@ void Jit64::vector_op(UGeckoInstruction inst)
   // both inputs before storing the result also makes all source/destination aliases safe.
   MOVDQU(XMM0, PPCSTATE_VR(a));
   MOVDQU(XMM1, PPCSTATE_VR(b));
+
+  if (info->form == PowerPC::VectorForm::VA)
+  {
+    const u32 va_op = op & 0x3f;
+    if (va_op == 42)  // vsel
+    {
+      const u32 c = (inst.hex >> 6) & 31;
+      MOVDQU(XMM2, PPCSTATE_VR(c));
+      PAND(XMM1, R(XMM2));
+      PANDN(XMM2, R(XMM0));
+      POR(XMM1, R(XMM2));
+      MOVDQA(XMM0, R(XMM1));
+    }
+    else if (va_op == 44)  // vsldoi
+    {
+      const u8 shift = static_cast<u8>((inst.hex >> 6) & 15);
+      if (shift != 0)
+      {
+        PSLLDQ(XMM0, shift);
+        PSRLDQ(XMM1, 16 - shift);
+        POR(XMM0, R(XMM1));
+      }
+    }
+    else if (va_op == 43 && cpu_info.bSSSE3)  // vperm
+    {
+      const u32 c = (inst.hex >> 6) & 31;
+      MOVDQU(XMM2, PPCSTATE_VR(c));
+      MOVDQA(XMM3, R(XMM2));
+      PAND(XMM2, MConst(s_low_nibble));
+      PXOR(XMM2, MConst(s_low_nibble));
+      PAND(XMM3, MConst(s_bit4));
+      PSLLW(XMM3, 3);
+
+      MOVDQA(XMM4, R(XMM2));
+      POR(XMM2, R(XMM3));
+      PXOR(XMM3, MConst(s_high_bit));
+      POR(XMM4, R(XMM3));
+      PSHUFB(XMM0, R(XMM2));
+      PSHUFB(XMM1, R(XMM4));
+      POR(XMM0, R(XMM1));
+    }
+    else
+    {
+      FallBackToInterpreter(inst);
+      return;
+    }
+    MOVDQU(PPCSTATE_VR(d), XMM0);
+    MOV(8, PPCSTATE(vector_used), Imm8(1));
+    return;
+  }
 
   switch (op)
   {
