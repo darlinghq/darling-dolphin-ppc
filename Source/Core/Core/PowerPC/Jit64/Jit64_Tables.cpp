@@ -17,8 +17,9 @@ struct Jit64OpTemplate
   Jit64::Instruction fn;
 };
 
-constexpr std::array<Jit64OpTemplate, 49> s_primary_table{{
+constexpr std::array<Jit64OpTemplate, 50> s_primary_table{{
     {3, &Jit64::twX},              // twi
+    {4, &Jit64::vector_op},        // AltiVec VX/VXR/VA forms
     {19, &Jit64::DynaRunTable19},  // RunTable19
     {31, &Jit64::DynaRunTable31},  // RunTable31
     {59, &Jit64::DynaRunTable59},  // RunTable59

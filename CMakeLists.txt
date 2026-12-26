@@ -54,6 +54,7 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86[-_]64|AMD64|amd64")
 		Source/Core/Core/PowerPC/Jit64/Jit_Integer.cpp
 		Source/Core/Core/PowerPC/Jit64/Jit_LoadStore.cpp
 		Source/Core/Core/PowerPC/Jit64/Jit_LoadStoreFloating.cpp
+		Source/Core/Core/PowerPC/Jit64/Jit_Vector.cpp
 		Source/Core/Core/PowerPC/Jit64/Jit_SystemRegisters.cpp
 		Source/Core/Core/PowerPC/Jit64/JitAsm.cpp
 		Source/Core/Core/PowerPC/Jit64/RegCache/FPURegCache.cpp
