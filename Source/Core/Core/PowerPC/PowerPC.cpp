@@ -36,11 +36,21 @@ void PairedSingle::SetPS1(double value)
 void PowerPCState::UpdateFPRFDouble(double dvalue)
 {
   fpscr.FPRF = Common::ClassifyDouble(dvalue);
+  fprf_lazy = FPRF_NOT_LAZY;
 }
 
 void PowerPCState::UpdateFPRFSingle(float fvalue)
 {
   fpscr.FPRF = Common::ClassifyFloat(fvalue);
+  fprf_lazy = FPRF_NOT_LAZY;
+}
+
+UReg_FPSCR PowerPCState::GetFPSCR() const
+{
+  UReg_FPSCR value = fpscr;
+  if (fprf_lazy != FPRF_NOT_LAZY)
+    value.FPRF = Common::ClassifyDouble(std::bit_cast<double>(fprf_lazy));
+  return value;
 }
 
 void RoundingModeUpdated(PowerPCState& ppc_state)

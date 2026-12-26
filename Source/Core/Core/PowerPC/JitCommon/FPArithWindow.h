@@ -6,7 +6,8 @@
 
 namespace JitCommon
 {
-// The double arithmetic ops (fadd, fsub, fmul, fdiv, fmadd family) run natively only when every
+// On JitArm64 the double arithmetic ops (fadd, fsub, fmul, fdiv, fmadd family), and on Jit64 fdiv
+// (which checks the others' results instead), run natively only when every
 // operand is zero or has an exponent field in [lo, hi]. Then, in all four rounding modes, the exact
 // result is finite, no larger than DBL_MAX, and either zero or at least 2^-1022, so it can neither
 // overflow nor underflow and the interpreter would not set OX, UX, XX, FI or FR. Denormals and

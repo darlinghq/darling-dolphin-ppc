@@ -327,6 +327,7 @@ static u32 SPRIndex(UGeckoInstruction inst)
 
 static u64 ReadTimeBase(PowerPC::CPUContext* context)
 {
+  context->GetPPCState().MaterializeFPRF();
   return context->GetHost().TimeBase();
 }
 
@@ -545,6 +546,7 @@ void Jit64::mcrfs(UGeckoInstruction inst)
 {
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
+  EmitMaterializeFPRF();
 
   u8 shift = 4 * (7 - inst.CRFS);
   u32 mask = 0xF << shift;
@@ -586,6 +588,7 @@ void Jit64::mffsx(UGeckoInstruction inst)
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
+  EmitMaterializeFPRF();
 
   MOV(32, R(RSCRATCH), PPCSTATE(fpscr));
 
@@ -617,6 +620,7 @@ void Jit64::mtfsb0x(UGeckoInstruction inst)
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
+  EmitMaterializeFPRF();
 
   const u32 mask = 0x80000000 >> inst.CRBD;
   const u32 inverted_mask = ~mask;
@@ -642,6 +646,7 @@ void Jit64::mtfsb1x(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  EmitMaterializeFPRF();
 
   const u32 mask = 0x80000000 >> inst.CRBD;
 
@@ -678,6 +683,7 @@ void Jit64::mtfsfix(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  EmitMaterializeFPRF();
 
   u8 imm = (inst.hex >> (31 - 19)) & 0xF;
   u32 mask = 0xF0000000 >> (4 * inst.CRFD);
@@ -707,6 +713,7 @@ void Jit64::mtfsfx(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  EmitMaterializeFPRF();
 
   u32 mask = 0;
   for (int i = 0; i < 8; i++)

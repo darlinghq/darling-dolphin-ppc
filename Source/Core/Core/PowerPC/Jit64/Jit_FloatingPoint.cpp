@@ -57,9 +57,48 @@ void Jit64::SetFPRFIfNeeded(const OpArg& input, bool single)
     MOVSD(xmm, input);
 
   SetFPRF(xmm, single);
+  MOV(64, PPCSTATE(fprf_lazy), Imm32(0xFFFFFFFF));
 
   if (skip)
     SetJumpTarget(*skip);
+}
+
+// FPRF is the class of the double in `value`, which is zero or normal (PowerPCState::fprf_lazy)
+void Jit64::SetFPRFLazy(X64Reg value)
+{
+  if (m_fprf)
+    MOVSD(PPCSTATE(fprf_lazy), value);
+}
+
+// Before an instruction that reads FPRF or writes part of it. Clobbers RSCRATCH, XMM0 and flags.
+void Jit64::EmitMaterializeFPRF()
+{
+  if (!m_fprf)
+    return;
+  FlushCarry();
+  CMP(64, PPCSTATE(fprf_lazy), Imm8(0xFF));
+  FixupBranch lazy = J_CC(CC_NE, Jump::Near);
+  const u8* const back = GetCodePtr();
+  SwitchToFarCode();
+  SetJumpTarget(lazy);
+  MOVSD(XMM0, PPCSTATE(fprf_lazy));
+  SetFPRF(XMM0, false);
+  MOV(64, PPCSTATE(fprf_lazy), Imm32(0xFFFFFFFF));
+  JMP(back, true);
+  SwitchToNearCode();
+}
+
+// FI and FR are nearly always clear already: FPSCR is written only when they are not
+void Jit64::ClearFIFR()
+{
+  TEST(32, PPCSTATE(fpscr), Imm32(0x00060000u));
+  FixupBranch set = J_CC(CC_NZ, Jump::Near);
+  const u8* const back = GetCodePtr();
+  SwitchToFarCode();
+  SetJumpTarget(set);
+  AND(32, PPCSTATE(fpscr), Imm32(~0x00060000u));
+  JMP(back, true);
+  SwitchToNearCode();
 }
 
 void Jit64::FinalizeDoubleResult(X64Reg output, const OpArg& input)
@@ -67,7 +106,31 @@ void Jit64::FinalizeDoubleResult(X64Reg output, const OpArg& input)
   if (!input.IsSimpleReg(output))
     MOVSD(output, input);
 
-  SetFPRFIfNeeded(input, false);
+  SetFPRFLazy(output);
+}
+
+// After a double add, sub, mul or fused op, whose result is in XMM0. As the interpreter does
+// (CheckOverUnderflow), the result alone says whether it can have overflowed or underflowed: one
+// with an exponent field of 2 to 0x7FD cannot, and is no NaN or infinity, so no operand was either.
+// Anything else goes to the cold path, except a zero that is exact.
+void Jit64::EmitDoubleResultGuard(const u8* cold_entry, bool operands_cancel,
+                                  std::span<const OpArg> zero_operands)
+{
+  MOVQ_xmm(R(RSCRATCH), XMM0);
+  SHR(64, R(RSCRATCH), Imm8(32));
+  // The high word shifted left by one: the exponent field is in bits 21 to 31
+  LEA(32, RSCRATCH, MComplex(RSCRATCH, RSCRATCH, SCALE_1, -(2 << 21)));
+  CMP(32, R(RSCRATCH), Imm32(0x7FCu << 21));
+  FixupBranch unusual = J_CC(CC_AE, Jump::Near);
+  const u8* const back = GetCodePtr();
+  SwitchToFarCode();
+  SetJumpTarget(unusual);
+  MOVQ_xmm(R(RSCRATCH), XMM0);
+  SHL(64, R(RSCRATCH), Imm8(1));
+  J_CC(CC_NZ, cold_entry);
+  EmitZeroResultGuard(cold_entry, operands_cancel, zero_operands);
+  JMP(back, true);
+  SwitchToNearCode();
 }
 
 void Jit64::EmitDoubleFiniteGuard(const OpArg& rx, bool nonzero,
@@ -198,8 +261,9 @@ void Jit64::EmitZeroResultGuard(const u8* cold_entry, bool operands_cancel,
     SetJumpTarget(fixup);
 }
 
-// fadd, fsub, fmul and fdiv. Operands outside the exponent window of FPArithWindow.h run the
-// interpreter, which sets OX and UX if the result overflows or underflows.
+// fadd, fsub, fmul and fdiv. The interpreter, which sets OX and UX, runs those whose result may
+// have overflowed or underflowed: for fdiv, operands outside the exponent window of
+// FPArithWindow.h.
 void Jit64::fp_arith_double(UGeckoInstruction inst)
 {
   INSTRUCTION_START
@@ -218,14 +282,15 @@ void Jit64::fp_arith_double(UGeckoInstruction inst)
     RCOpArg Ra_guard = fpr.Use(a, RCMode::Read);
     RCOpArg Rarg2_guard = fpr.Use(arg2, RCMode::Read);
     RegCache::Realize(Ra_guard, Rarg2_guard);
-    const bool is_div = op5 == 18;
-    const JitCommon::FPArithWindow window = JitCommon::GetFPArithWindow(op5);
-    // A zero divisor is for the interpreter, as is a denormal one (zero under NI=1)
-    EmitDoubleRangeGuard(Ra_guard, true, window, cold_fixups);
-    if (a != arg2 || is_div)
-      EmitDoubleRangeGuard(Rarg2_guard, !is_div, window, cold_fixups);
+    if (op5 == 18)
+    {
+      const JitCommon::FPArithWindow window = JitCommon::GetFPArithWindow(op5);
+      // A zero divisor is for the interpreter, as is a denormal one (zero under NI=1)
+      EmitDoubleRangeGuard(Ra_guard, true, window, cold_fixups);
+      EmitDoubleRangeGuard(Rarg2_guard, false, window, cold_fixups);
+    }
   }
-  EmitDoubleColdFallback(inst, cold_fixups);
+  const u8* const cold_entry = EmitDoubleColdFallback(inst, cold_fixups);
 
   {
     RCOpArg Ra = fpr.Use(a, RCMode::Read);
@@ -251,6 +316,11 @@ void Jit64::fp_arith_double(UGeckoInstruction inst)
       MULSD(XMM0, Rarg2);
       break;
     }
+    if (op5 != 18)
+    {
+      const std::array<OpArg, 2> zero_operands{Ra, Rarg2};
+      EmitDoubleResultGuard(cold_entry, op5 == 20 || op5 == 21, zero_operands);
+    }
   }
 
   RCX64Reg Rd = fpr.Bind(d, RCMode::ReadWrite);
@@ -258,7 +328,7 @@ void Jit64::fp_arith_double(UGeckoInstruction inst)
 
   // Interpreter::fmulx clears FI and FR
   if (op5 == 25)
-    AND(32, PPCSTATE(fpscr), Imm32(~0x00060000u));
+    ClearFIFR();
   FinalizeDoubleResult(Rd, R(XMM0));
 }
 
@@ -279,20 +349,7 @@ void Jit64::fmadd_double(UGeckoInstruction inst)
   const bool negate = inst.SUBOP5 == 30 || inst.SUBOP5 == 31;    // nmsub, nmadd
 
   FlushCarry();
-  Common::SmallVector<FixupBranch, 4> cold_fixups;
-  {
-    RCOpArg Ra_guard = fpr.Use(a, RCMode::Read);
-    RCOpArg Rb_guard = fpr.Use(b, RCMode::Read);
-    RCOpArg Rc_guard = fpr.Use(c, RCMode::Read);
-    RegCache::Realize(Ra_guard, Rb_guard, Rc_guard);
-    const JitCommon::FPArithWindow window = JitCommon::GetFPArithWindow(inst.SUBOP5);
-    EmitDoubleRangeGuard(Ra_guard, true, window, cold_fixups);
-    if (b != a)
-      EmitDoubleRangeGuard(Rb_guard, true, window, cold_fixups);
-    if (c != a && c != b)
-      EmitDoubleRangeGuard(Rc_guard, true, window, cold_fixups);
-  }
-  EmitDoubleColdFallback(inst, cold_fixups);
+  const u8* const cold_entry = EmitDoubleColdFallback(inst, {});
 
   {
     RCOpArg Ra = fpr.Use(a, RCMode::Read);
@@ -315,6 +372,8 @@ void Jit64::fmadd_double(UGeckoInstruction inst)
     // The result is rounded before the negation, which cannot change its exponent
     if (negate)
       XORPD(XMM0, MConst(psSignBits));
+    const std::array<OpArg, 2> zero_operands{Ra, Rc};
+    EmitDoubleResultGuard(cold_entry, false, zero_operands);
   }
 
   RCX64Reg Rd = fpr.Bind(d, RCMode::ReadWrite);
@@ -353,9 +412,10 @@ void Jit64::fsqrtx(UGeckoInstruction inst)
 }
 
 // Single-precision arithmetic computes in double and rounds once to single, as the interpreter
-// does. The cold path takes inputs that are not finite, results that are not zero or comfortably
-// inside the normal single range (overflow, underflow, NI flushing, NaN, hence also x/0 and 0/0),
-// and fused results on a double-rounding tie, which the interpreter corrects with an
+// does. The cold path takes inputs that are not finite (checked before the result where they could
+// give a finite one: a divisor, a square root's operand and frC), results that are not zero or
+// comfortably inside the normal single range (overflow, underflow, NI flushing, NaN, hence also x/0
+// and 0/0), and fused results on a double-rounding tie, which the interpreter corrects with an
 // error-free transformation.
 void Jit64::fp_arith_single(UGeckoInstruction inst)
 {
@@ -388,15 +448,15 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
     {
       EmitSqrtInputGuard(Rb_guard, cold_fixups);
     }
-    else
+    else if (op5 == 18)
     {
       // A zero or denormal dividend or divisor (zero under NI=1) is for the interpreter
-      EmitDoubleFiniteGuard(Ra_guard, op5 == 18, cold_fixups, true);
-      if (use_b && b != a)
-        EmitDoubleFiniteGuard(Rb_guard, op5 == 18, cold_fixups, false);
-      if (use_c && c != a && c != b)
-        EmitDoubleFiniteGuard(Rc_guard, false, cold_fixups, false);
+      EmitDoubleFiniteGuard(Ra_guard, true, cold_fixups, true);
+      if (b != a)
+        EmitDoubleFiniteGuard(Rb_guard, true, cold_fixups, false);
     }
+    // Any other NaN or infinity gives a NaN or infinity, which the check of the result finds (for
+    // frC, see below)
     if (use_c)
     {
       // The interpreter rounds a denormal frC to 25 bits differently from the host sequence.
@@ -404,11 +464,9 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
         MOVQ_xmm(R(RSCRATCH), Rc_guard.GetSimpleReg());
       else
         MOV(64, R(RSCRATCH), Rc_guard);
-      SHL(64, R(RSCRATCH), Imm8(1));
-      SUB(64, R(RSCRATCH), Imm8(1));
-      MOV(64, R(RSCRATCH2), Imm64((u64{1} << 53) - 1));
-      CMP(64, R(RSCRATCH), R(RSCRATCH2));
-      cold_fixups.push_back(J_CC(CC_B, Jump::Near));
+      LEA(64, RSCRATCH2, MComplex(RSCRATCH, RSCRATCH, SCALE_1, -1));
+      SHR(64, R(RSCRATCH2), Imm8(53));
+      cold_fixups.push_back(J_CC(CC_Z, Jump::Near));
     }
   }
   const u8* cold_entry = EmitDoubleColdFallback(inst, cold_fixups);
@@ -428,7 +486,26 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
 
     if (use_c)
     {
-      Force25BitPrecision(XMM0, Rc, XMM1);
+      // frC is nearly always a single already, which rounding to 25 bits leaves as it is
+      if (Rc.IsSimpleReg())
+        MOVAPD(XMM0, Rc);
+      else
+        MOVSD(XMM0, Rc);
+      MOVQ_xmm(R(RSCRATCH), XMM0);
+      TEST(32, R(RSCRATCH), Imm32(0x0FFFFFFF));
+      FixupBranch not_single = J_CC(CC_NZ, Jump::Near);
+      const u8* const back = GetCodePtr();
+      SwitchToFarCode();
+      SetJumpTarget(not_single);
+      // Rounding a NaN to 25 bits can carry out of it and make a number: a frC that is not finite
+      // is for the interpreter. One that rounding changes comes this way.
+      SHR(64, R(RSCRATCH), Imm8(32));
+      ADD(32, R(RSCRATCH), R(RSCRATCH));
+      CMP(32, R(RSCRATCH), Imm32(0xFFE00000u));
+      J_CC(CC_AE, cold_entry);
+      Force25BitPrecision(XMM0, R(XMM0), XMM1);
+      JMP(back, true);
+      SwitchToNearCode();
     }
     else if (!is_sqrt)
     {
@@ -474,26 +551,27 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
       CMP(32, R(RSCRATCH2), Imm32(0x10000000));
       J_CC(CC_E, cold_entry);
     }
-    // Native results are strictly between 2^-126 and 2^127: 2^-126 itself can be a tiny result
-    // that rounded up (UX), and a zero is native only when it is exact
-    constexpr u64 min_exp = u64{1023 - 126} << 53;
-    constexpr u64 max_exp = u64{1023 + 127} << 53;
+    // Native results are zero, and exact, or at least 2^-125 and below 2^127: 2^-126 itself can
+    // be a tiny result that rounded up (UX). The high word shifted left by one has the exponent
+    // field in bits 21 to 31; the few results from 2^-126 to 2^-125 run in the interpreter as well.
+    SHR(64, R(RSCRATCH), Imm8(32));
+    LEA(32, RSCRATCH, MComplex(RSCRATCH, RSCRATCH, SCALE_1, -((1023 - 125) << 21)));
+    CMP(32, R(RSCRATCH), Imm32(252u << 21));
+    FixupBranch unusual = J_CC(CC_AE, Jump::Near);
+    const u8* const back = GetCodePtr();
+    SwitchToFarCode();
+    SetJumpTarget(unusual);
+    MOVQ_xmm(R(RSCRATCH), XMM0);
     SHL(64, R(RSCRATCH), Imm8(1));
-    FixupBranch zero = J_CC(CC_Z);
-    MOV(64, R(RSCRATCH2), Imm64(min_exp + 1));
-    SUB(64, R(RSCRATCH), R(RSCRATCH2));
-    MOV(64, R(RSCRATCH2), Imm64(max_exp - min_exp - 1));
-    CMP(64, R(RSCRATCH), R(RSCRATCH2));
-    J_CC(CC_AE, cold_entry);
-    FixupBranch in_range = J(Jump::Near);
-    SetJumpTarget(zero);
+    J_CC(CC_NZ, cold_entry);
     if (!is_sqrt)
     {
       const std::array<OpArg, 2> zero_operands{Ra, use_c ? Rc : Rb};
       EmitZeroResultGuard(cold_entry, op5 == 20 || op5 == 21,
                           std::span(zero_operands).first(op5 == 18 ? 1 : 2));
     }
-    SetJumpTarget(in_range);
+    JMP(back, true);
+    SwitchToNearCode();
   }
 
   // Bind after the last jump to cold_entry: Bind can evict a dirty register, and the cold path
@@ -504,7 +582,7 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
   // Interpreter::fmulsx clears FI and FR; fmaddsx also sets FI when rounding to single changed
   // the value.
   if (op5 == 25 || op5 == 29)
-    AND(32, PPCSTATE(fpscr), Imm32(~0x00060000u));
+    ClearFIFR();
 
   CVTSD2SS(Rd, R(XMM0));
   if (op5 == 29)
@@ -517,9 +595,10 @@ void Jit64::fp_arith_single(UGeckoInstruction inst)
   }
   if (op5 >= 30)
     XORPS(Rd, MConst(psSingleSignBit));
-  SetFPRFIfNeeded(R(Rd), true);
   CVTSS2SD(Rd, R(Rd));
   MOVDDUP(Rd, R(Rd));
+  // A zero or normal single is a double of the same class
+  SetFPRFLazy(Rd);
 }
 
 void Jit64::fsign(UGeckoInstruction inst)
@@ -757,6 +836,8 @@ void Jit64::FloatCompare(UGeckoInstruction inst)
     TEST(32, PPCSTATE(fpscr), Imm32(FPSCR_VE | FPSCR_ZE));
     skip_fprf = J_CC(CC_Z, Jump::Near);
   }
+  // The compare keeps FPRF's class bit
+  EmitMaterializeFPRF();
   AND(32, PPCSTATE(fpscr), Imm32(~FPCC_MASK));
   OR(32, PPCSTATE(fpscr), R(RSCRATCH2));
   if (skip_fprf)
@@ -927,7 +1008,8 @@ void Jit64::frspx(UGeckoInstruction inst)
   MOVDDUP(Rd, R(XMM1));
   EmitUpdateFIFR(RSCRATCH, RSCRATCH2, scratch);
 
-  SetFPRFIfNeeded(R(XMM0), true);
+  // The guard lets through zero and what rounds to a normal single
+  SetFPRFLazy(XMM1);
 }
 
 void Jit64::frsqrtex(UGeckoInstruction inst)
@@ -946,7 +1028,8 @@ void Jit64::frsqrtex(UGeckoInstruction inst)
 
   MOVAPD(XMM0, Rb);
   CALL(asm_routines.frsqrte);
-  FinalizeDoubleResult(Rd, R(XMM0));
+  MOVSD(Rd, R(XMM0));
+  SetFPRFIfNeeded(R(XMM0), false);
 }
 
 void Jit64::fresx(UGeckoInstruction inst)

@@ -117,6 +117,7 @@ public:
   void FinalizeCarry(bool ca);
   void FlushCarry();
   void ComputeCRSO(Gen::X64Reg cr_reg, bool preserve_flags);
+  void StoreCRWithSO(u32 crf, Gen::X64Reg cr_reg);
   void StoreImmediateCR(u32 crf, s64 value);
   void ComputeRC(preg_t preg, bool needs_test = true, bool needs_sext = true);
   void FinalizeImmediateRC(s32 value);
@@ -143,6 +144,9 @@ public:
   void UpdateFPExceptionSummary(Gen::X64Reg fpscr, Gen::X64Reg tmp1, Gen::X64Reg tmp2);
 
   void SetFPRFIfNeeded(const Gen::OpArg& xmm, bool single);
+  void SetFPRFLazy(Gen::X64Reg value);
+  void EmitMaterializeFPRF();
+  void ClearFIFR();
   void EmitConversionGuard(const Gen::OpArg& rx, u64 first_exponent, u64 exclusive_limit,
                            Common::SmallVector<Gen::FixupBranch, 4>& cold_fixups);
   void EmitUpdateFIFR(Gen::X64Reg x_result, Gen::X64Reg x_in, Gen::X64Reg fpscr);
@@ -278,6 +282,8 @@ private:
                              bool load_threshold);
   void EmitDoubleRangeGuard(const Gen::OpArg& rx, bool zero_ok, JitCommon::FPArithWindow window,
                             Common::SmallVector<Gen::FixupBranch, 4>& cold_fixups);
+  void EmitDoubleResultGuard(const u8* cold_entry, bool operands_cancel,
+                             std::span<const Gen::OpArg> zero_operands);
   void EmitZeroResultGuard(const u8* cold_entry, bool operands_cancel,
                            std::span<const Gen::OpArg> zero_operands);
   void EmitSqrtInputGuard(const Gen::OpArg& rb,

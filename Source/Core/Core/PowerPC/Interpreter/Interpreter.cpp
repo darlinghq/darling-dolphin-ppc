@@ -80,6 +80,7 @@ void Interpreter::CallHost(F&& f)
   Interpreter* const guest = t_guest_interpreter;
   t_guest_interpreter = nullptr;
   Common::FPU::LoadDefaultSIMDState();
+  m_ppc_state.MaterializeFPRF();
   f();
   PowerPC::RoundingModeUpdated(m_ppc_state);
   t_guest_interpreter = guest;
@@ -207,6 +208,7 @@ PowerPC::RunEnd Interpreter::RunFrameLoop(PowerPC::Host* host, int max_instructi
   t_guest_interpreter = outer;
   m_frame = outer_frame;
   Common::FPU::LoadDefaultSIMDState();
+  m_ppc_state.MaterializeFPRF();
   m_ppc_state.downcount = outer_downcount;
   return frame.budget_exhausted ? PowerPC::RunEnd::Budget : PowerPC::RunEnd::Stop;
 }
