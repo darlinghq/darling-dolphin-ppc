@@ -190,6 +190,11 @@ u32 CPUContext::GetInterpretedHits() const
   return m_jit_core ? m_jit_core->GetInterpretedHits() : 0;
 }
 
+u64 CPUContext::GetVectorFallbackCount() const
+{
+  return m_jit_core ? m_jit_core->GetVectorFallbackCount() : 0;
+}
+
 size_t CPUContext::GetBlockCount() const
 {
   return m_jit_core ? m_jit_core->GetBlockCache()->GetBlockCount() : 0;

@@ -75,4 +75,27 @@ u32 CompareAndSwapRaw32FromJit(MMU& mmu, u32 address, u32 expected, u32 desired)
   GuardedFromJit(mmu, [&] { stored = mmu.CompareAndSwapRaw32(address, expected, desired); });
   return stored ? 1 : 0;
 }
+
+void ReadVectorFromJit(MMU& mmu, u32 address, VectorRegister* destination)
+{
+  VectorRegister value{};
+  bool completed = false;
+  GuardedFromJit(mmu, [&] {
+    const u8* const memory = mmu.HostAddress(address);
+    for (size_t i = 0; i < 16; ++i)
+      value.bytes[15 - i] = memory[i];
+    completed = true;
+  });
+  if (completed)
+    *destination = value;
+}
+
+void WriteVectorFromJit(MMU& mmu, u32 address, const VectorRegister* source)
+{
+  GuardedFromJit(mmu, [&] {
+    u8* const memory = mmu.HostAddress(address);
+    for (size_t i = 0; i < 16; ++i)
+      memory[i] = source->bytes[15 - i];
+  });
+}
 }  // namespace PowerPC

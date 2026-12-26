@@ -28,4 +28,5 @@ private:
   const u8* GenerateDcbzTrampoline(const TrampolineInfo& info);
   const u8* GenerateReadTrampoline(const TrampolineInfo& info);
   const u8* GenerateWriteTrampoline(const TrampolineInfo& info);
+  const u8* GenerateVectorTrampoline(const TrampolineInfo& info);
 };

@@ -25,6 +25,8 @@ void TrampolineCache::ClearCodeSpace()
 
 const u8* TrampolineCache::GenerateTrampoline(const TrampolineInfo& info)
 {
+  if (info.vectorAccess)
+    return GenerateVectorTrampoline(info);
   if (info.clearDCacheLine)
     return GenerateDcbzTrampoline(info);
 
@@ -34,6 +36,29 @@ const u8* TrampolineCache::GenerateTrampoline(const TrampolineInfo& info)
   }
 
   return GenerateWriteTrampoline(info);
+}
+
+const u8* TrampolineCache::GenerateVectorTrampoline(const TrampolineInfo& info)
+{
+  if (GetSpaceLeft() < 1024)
+    PanicAlertFmt("Trampoline cache full");
+
+  const u8* const trampoline = GetCodePtr();
+  FlushPCBeforeSlowAccess();
+  ABI_PushRegistersAndAdjustStack(info.registersInUse, 0);
+  if (info.op_reg != ABI_PARAM2)
+    MOV(32, R(ABI_PARAM2), R(info.op_reg));
+  MOV(64, R(ABI_PARAM3),
+      Imm64(reinterpret_cast<u64>(&m_jit.m_ppc_state.vr[info.vectorReg])));
+  MOV(64, R(ABI_PARAM1), Imm64(reinterpret_cast<u64>(&m_jit.m_mmu)));
+  if (info.read)
+    ABI_CallFunction(PowerPC::ReadVectorFromJit);
+  else
+    ABI_CallFunction(PowerPC::WriteVectorFromJit);
+  ABI_PopRegistersAndAdjustStack(info.registersInUse, 0);
+  MemoryExceptionCheck();
+  JMP(info.start + info.len);
+  return trampoline;
 }
 
 const u8* TrampolineCache::GenerateReadTrampoline(const TrampolineInfo& info)

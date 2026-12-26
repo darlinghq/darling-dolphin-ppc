@@ -156,6 +156,8 @@ public:
                 bool Rc = false, bool carry = false);
   void FloatCompare(UGeckoInstruction inst);
   void UpdateMXCSR();
+  void EnterVectorFloatMode();
+  void LeaveVectorFloatMode();
 
   // OPCODES
   using Instruction = void (Jit64::*)(UGeckoInstruction instCode);
@@ -307,4 +309,6 @@ private:
 
   // The instruction being compiled ran in the interpreter
   bool m_fell_back = false;
+  // Compile-time state: generated execution is currently using AltiVec's fixed RN/NJ MXCSR.
+  bool m_vector_float_mode = false;
 };

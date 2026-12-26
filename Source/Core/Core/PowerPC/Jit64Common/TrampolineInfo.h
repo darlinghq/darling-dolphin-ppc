@@ -52,4 +52,9 @@ struct TrampolineInfo final
 
   // It's not set if memcheck is disabled. Otherwise, it's almost always set.
   u8* exception_handler_at_loc = nullptr;
+
+  // A single 16-byte AltiVec access.  The slow path reads or writes the memory-backed vector
+  // register directly so that a fault cannot expose a partial register update.
+  bool vectorAccess = false;
+  u8 vectorReg = 0;
 };

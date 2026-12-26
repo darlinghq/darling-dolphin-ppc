@@ -16,6 +16,7 @@
 namespace PowerPC
 {
 struct PowerPCState;
+struct VectorRegister;
 
 struct TryReadInstResult
 {
@@ -160,4 +161,6 @@ void WriteU16SwapFromJit(MMU& mmu, u32 var, u32 address);
 void WriteU32SwapFromJit(MMU& mmu, u32 var, u32 address);
 void WriteU64SwapFromJit(MMU& mmu, u64 var, u32 address);
 u32 CompareAndSwapRaw32FromJit(MMU& mmu, u32 address, u32 expected, u32 desired);
+void ReadVectorFromJit(MMU& mmu, u32 address, VectorRegister* destination);
+void WriteVectorFromJit(MMU& mmu, u32 address, const VectorRegister* source);
 }  // namespace PowerPC

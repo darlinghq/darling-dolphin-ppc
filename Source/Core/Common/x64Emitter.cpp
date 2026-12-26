@@ -2367,6 +2367,15 @@ void XEmitter::CVTSI2SS(X64Reg regOp, const OpArg& arg)
 {
   WriteSSEOp(0xF3, 0x2A, regOp, arg);
 }
+void XEmitter::CVTSI2SS64(X64Reg dest, OpArg src)
+{
+  src.operandReg = dest;
+  Write8(0xF3);
+  src.WriteREX(this, 64, 0);
+  Write8(0x0F);
+  Write8(0x2A);
+  src.WriteRest(this, 0);
+}
 
 void XEmitter::CVTDQ2PD(X64Reg regOp, const OpArg& arg)
 {
@@ -2566,6 +2575,11 @@ void XEmitter::PSLLQ(X64Reg reg, u8 shift)
   Write8(shift);
 }
 
+void XEmitter::PSLLQ(X64Reg reg, const OpArg& arg)
+{
+  WriteSSEOp(0x66, 0xf3, reg, arg);
+}
+
 void XEmitter::PSLLDQ(X64Reg reg, u8 shift)
 {
   WriteSSEOp(0x66, 0x73, (X64Reg)7, R(reg));
@@ -2675,6 +2689,11 @@ void XEmitter::PMOVZXDQ(X64Reg dest, const OpArg& arg)
 void XEmitter::PBLENDVB(X64Reg dest, const OpArg& arg)
 {
   WriteSSE41Op(0x66, 0x3810, dest, arg);
+}
+void XEmitter::ROUNDPS(X64Reg dest, const OpArg& arg, u8 mode)
+{
+  WriteSSE41Op(0x66, 0x3A08, dest, arg, 1);
+  Write8(mode);
 }
 void XEmitter::BLENDVPS(X64Reg dest, const OpArg& arg)
 {
@@ -2825,6 +2844,23 @@ void XEmitter::PEXTRW(X64Reg dest, const OpArg& arg, u8 subreg)
   WriteSSEOp(0x66, 0xC5, dest, arg);
   Write8(subreg);
 }
+void XEmitter::PEXTRB(X64Reg dest, const OpArg& arg, u8 subreg)
+{
+  ASSERT_MSG(DYNA_REC, arg.IsSimpleReg(), "PEXTRB source must be an XMM register");
+  WriteSSE41Op(0x66, 0x3A14, arg.GetSimpleReg(), R(dest));
+  Write8(subreg);
+}
+void XEmitter::PEXTRD(X64Reg dest, const OpArg& arg, u8 subreg)
+{
+  ASSERT_MSG(DYNA_REC, arg.IsSimpleReg(), "PEXTRD source must be an XMM register");
+  WriteSSE41Op(0x66, 0x3A16, arg.GetSimpleReg(), R(dest));
+  Write8(subreg);
+}
+void XEmitter::PINSRB(X64Reg dest, const OpArg& arg, u8 subreg)
+{
+  WriteSSE41Op(0x66, 0x3A20, dest, arg);
+  Write8(subreg);
+}
 void XEmitter::PINSRW(X64Reg dest, const OpArg& arg, u8 subreg)
 {
   WriteSSEOp(0x66, 0xC4, dest, arg);
@@ -2839,6 +2875,14 @@ void XEmitter::PINSRD(X64Reg dest, const OpArg& arg, u8 subreg)
 void XEmitter::PMADDWD(X64Reg dest, const OpArg& arg)
 {
   WriteSSEOp(0x66, 0xF5, dest, arg);
+}
+void XEmitter::PMULLW(X64Reg dest, const OpArg& arg)
+{
+  WriteSSEOp(0x66, 0xD5, dest, arg);
+}
+void XEmitter::PMULLD(X64Reg dest, const OpArg& arg)
+{
+  WriteSSE41Op(0x66, 0x3840, dest, arg);
 }
 void XEmitter::PSADBW(X64Reg dest, const OpArg& arg)
 {
@@ -2860,6 +2904,22 @@ void XEmitter::PMINSW(X64Reg dest, const OpArg& arg)
 void XEmitter::PMINUB(X64Reg dest, const OpArg& arg)
 {
   WriteSSEOp(0x66, 0xDA, dest, arg);
+}
+void XEmitter::PMINUW(X64Reg dest, const OpArg& arg)
+{
+  WriteSSE41Op(0x66, 0x383a, dest, arg);
+}
+void XEmitter::PMINUD(X64Reg dest, const OpArg& arg)
+{
+  WriteSSE41Op(0x66, 0x383b, dest, arg);
+}
+void XEmitter::PMINSD(X64Reg dest, const OpArg& arg)
+{
+  WriteSSE41Op(0x66, 0x3839, dest, arg);
+}
+void XEmitter::PMAXSD(X64Reg dest, const OpArg& arg)
+{
+  WriteSSE41Op(0x66, 0x383d, dest, arg);
 }
 
 void XEmitter::PMOVMSKB(X64Reg dest, const OpArg& arg)

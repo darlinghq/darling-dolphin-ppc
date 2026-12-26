@@ -282,6 +282,8 @@ public:
   static constexpr u32 MAX_INTERPRETED_HITS = ColdHits::SATURATED - 1;
   [[nodiscard]] bool SetInterpretedHits(u32 hits);
   u32 GetInterpretedHits() const { return m_interpreted_hits; }
+  u64 GetVectorFallbackCount() const { return m_vector_fallback_count; }
+  void CountVectorFallback() { ++m_vector_fallback_count; }
   // What the dispatcher calls before Jit: if the start at `em_address` is still cold, runs a block's
   // worth of instructions on the interpreter and returns true (pc, the downcount and the pending
   // exceptions are those of the block that would have run). False if the block is to be translated.
@@ -315,6 +317,7 @@ private:
   PowerPC::InvalidationQueue m_invalidations;
   ColdHits m_cold_hits;
   u32 m_interpreted_hits = 0;
+  u64 m_vector_fallback_count = 0;
   PowerPC::TranslationCounts m_translation_counts;
   // The thread this context runs on (plan section 3: one context per host thread).
   const std::thread::id m_thread = std::this_thread::get_id();

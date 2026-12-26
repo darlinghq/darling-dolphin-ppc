@@ -33,6 +33,7 @@
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PPCAnalyst.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/PowerPC/VectorOpcodes.h"
 
 using namespace Gen;
 using namespace PowerPC;
@@ -329,7 +330,10 @@ void Jit64::Shutdown()
 
 void Jit64::FallBackToInterpreter(UGeckoInstruction inst)
 {
+  LeaveVectorFloatMode();
   m_fell_back = true;
+  if (PowerPC::DecodeVectorOp(inst) != nullptr)
+    CountVectorFallback();
   FlushCarry();
   gpr.Flush(BitSet32(0xFFFFFFFF), RegCache::FlushMode::Full,
             RegCache::IgnoreDiscardedRegisters::Yes);
@@ -880,6 +884,7 @@ bool Jit64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   js.curBlock = b;
   m_back_patch_info_temp.clear();
   m_verify_fault_temp.reset();
+  m_vector_float_mode = false;
 
   // TODO: Test if this or AlignCode16 make a difference from GetCodePtr
   b->normalEntry = AlignCode4();
@@ -1047,6 +1052,8 @@ bool Jit64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
     i += js.skipInstructions;
     js.skipInstructions = 0;
   }
+
+  LeaveVectorFloatMode();
 
   if (code_block.m_broken)
   {
