@@ -20,6 +20,7 @@ static void FPSCRUpdated(PowerPC::PowerPCState& ppc_state)
 void Interpreter::mtfsb0x(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   u32 b = 0x80000000 >> inst.CRBD;
 
   ppc_state.fpscr.Hex &= ~b;
@@ -33,6 +34,7 @@ void Interpreter::mtfsb0x(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::mtfsb1x(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   const u32 bit = inst.CRBD;
   const u32 b = 0x80000000 >> bit;
 
@@ -50,6 +52,7 @@ void Interpreter::mtfsb1x(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::mtfsfix(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   const u32 field = inst.CRFD;
   const u32 pre_shifted_mask = 0xF0000000;
   const u32 mask = (pre_shifted_mask >> (4 * field));
@@ -66,6 +69,7 @@ void Interpreter::mtfsfix(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::mtfsfx(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   const u32 fm = inst.FM;
   u32 m = 0;
   for (u32 i = 0; i < 8; i++)
@@ -180,6 +184,8 @@ void Interpreter::mftb(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
   u32 value;
+  // TimeBase is a call to the host
+  ppc_state.MaterializeFPRF();
   if (!ReadTimeBase(interpreter, SPRIndex(inst), &value))
   {
     GenerateProgramException(ppc_state, ProgramExceptionCause::IllegalInstruction);
@@ -208,6 +214,7 @@ void Interpreter::mfspr(Interpreter& interpreter, UGeckoInstruction inst)
     value = ppc_state.spr[SPR_SPRG3];
     break;
   default:
+    ppc_state.MaterializeFPRF();
     if (!ReadTimeBase(interpreter, index, &value))
     {
       PrivilegedInstruction(ppc_state);
@@ -331,6 +338,7 @@ void Interpreter::isync(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::mcrfs(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   const u32 shift = 4 * (7 - inst.CRFS);
   const u32 fpflags = (ppc_state.fpscr.Hex >> shift) & 0xF;
 
@@ -344,6 +352,7 @@ void Interpreter::mcrfs(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::mffsx(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
+  ppc_state.MaterializeFPRF();
   ppc_state.ps[inst.FD].SetPS0(UINT64_C(0xFFF8000000000000) | ppc_state.fpscr.Hex);
 
   if (inst.Rc)
