@@ -40,6 +40,21 @@ void Jit64::vector_op(UGeckoInstruction inst)
   const u32 a = inst.RA;
   const u32 b = inst.RB;
 
+  RCX64Reg xmm2_guard;
+  RCX64Reg xmm3_guard;
+  RCX64Reg xmm4_guard;
+  if (info->form == PowerPC::VectorForm::VA)
+  {
+    const u32 va_op = op & 0x3f;
+    if (va_op == 42 || va_op == 43)
+      xmm2_guard = fpr.Scratch(XMM2);
+    if (va_op == 43)
+    {
+      xmm3_guard = fpr.Scratch(XMM3);
+      xmm4_guard = fpr.Scratch(XMM4);
+    }
+  }
+
   // Vector registers intentionally remain memory-backed in this first implementation.  Loading
   // both inputs before storing the result also makes all source/destination aliases safe.
   MOVDQU(XMM0, PPCSTATE_VR(a));
@@ -118,27 +133,27 @@ void Jit64::vector_op(UGeckoInstruction inst)
     break;
 
   case 6:                                     // vcmpequb (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPEQB(XMM0, R(XMM1));
     break;
   case 70:                                    // vcmpequh (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPEQW(XMM0, R(XMM1));
     break;
   case 134:                                   // vcmpequw (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPEQD(XMM0, R(XMM1));
     break;
   case 774:                                   // vcmpgtsb (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPGTB(XMM0, R(XMM1));
     break;
   case 838:                                   // vcmpgtsh (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPGTW(XMM0, R(XMM1));
     break;
   case 902:                                   // vcmpgtsw (non-record)
-    FALLBACK_IF(inst.Rc);
+    FALLBACK_IF(inst.hex & 0x400);
     PCMPGTD(XMM0, R(XMM1));
     break;
 

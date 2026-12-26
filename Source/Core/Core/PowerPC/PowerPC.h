@@ -72,7 +72,7 @@ struct alignas(16) VectorRegister
   template <typename T>
   T Get(size_t element) const
   {
-    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 4);
+    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 8);
     T value;
     std::memcpy(&value, bytes + sizeof(bytes) - (element + 1) * sizeof(T), sizeof(T));
     return value;
@@ -81,7 +81,7 @@ struct alignas(16) VectorRegister
   template <typename T>
   void Set(size_t element, T value)
   {
-    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 4);
+    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 8);
     std::memcpy(bytes + sizeof(bytes) - (element + 1) * sizeof(T), &value, sizeof(T));
   }
 };

@@ -35,7 +35,7 @@ struct VectorOpInfo
 };
 
 // Decimal extended opcodes from Appendix A of the AltiVec Technology Programming Environments
-// Manual, Revision 3. VXR opcodes omit Rc here; DecodeVectorOp accepts either value of Rc.
+// Manual, Revision 3. VXR opcodes omit Rc (instruction bit 10) here.
 inline constexpr std::array<VectorOpInfo, 159> s_vector_ops{{
     VectorOpInfo{"vaddubm", 0, VectorForm::VX},
     {"vadduhm", 64, VectorForm::VX}, {"vadduwm", 128, VectorForm::VX},
@@ -134,32 +134,43 @@ inline constexpr std::array<VectorOpInfo, 159> s_vector_ops{{
     {"dss", 822, VectorForm::X, VECTOR_HINT},
 }};
 
+struct VectorDecodeTables
+{
+  std::array<const VectorOpInfo*, 2048> op4{};
+  std::array<const VectorOpInfo*, 1024> op31{};
+};
+
+inline constexpr VectorDecodeTables s_vector_decode = []() consteval {
+  VectorDecodeTables tables;
+  for (const VectorOpInfo& op : s_vector_ops)
+  {
+    switch (op.form)
+    {
+    case VectorForm::VX:
+      tables.op4[op.opcode] = &op;
+      break;
+    case VectorForm::VXR:
+      tables.op4[op.opcode] = &op;
+      tables.op4[op.opcode | 0x400] = &op;
+      break;
+    case VectorForm::VA:
+      for (u16 operand = 0; operand < 32; ++operand)
+        tables.op4[op.opcode | (operand << 6)] = &op;
+      break;
+    case VectorForm::X:
+      tables.op31[op.opcode] = &op;
+      break;
+    }
+  }
+  return tables;
+}();
+
 inline const VectorOpInfo* DecodeVectorOp(UGeckoInstruction inst)
 {
   if (inst.OPCD == 4)
-  {
-    const u16 low11 = static_cast<u16>(inst.hex & 0x7ff);
-    for (const VectorOpInfo& op : s_vector_ops)
-    {
-      if (op.form == VectorForm::VX && low11 == op.opcode)
-        return &op;
-      if (op.form == VectorForm::VXR && (low11 & ~u16{1}) == op.opcode)
-        return &op;
-    }
-    for (const VectorOpInfo& op : s_vector_ops)
-    {
-      if (op.form == VectorForm::VA && (low11 & 0x3f) == op.opcode)
-        return &op;
-    }
-  }
-  else if (inst.OPCD == 31)
-  {
-    for (const VectorOpInfo& op : s_vector_ops)
-    {
-      if (op.form == VectorForm::X && inst.SUBOP10 == op.opcode)
-        return &op;
-    }
-  }
+    return s_vector_decode.op4[inst.hex & 0x7ff];
+  if (inst.OPCD == 31)
+    return s_vector_decode.op31[inst.SUBOP10];
   return nullptr;
 }
 }  // namespace PowerPC

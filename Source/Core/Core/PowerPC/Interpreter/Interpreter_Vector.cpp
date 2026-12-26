@@ -11,6 +11,7 @@
 #include <limits>
 #include <type_traits>
 
+#include "Common/FPURoundMode.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/PowerPC/VectorOpcodes.h"
@@ -123,6 +124,23 @@ float Flush(float x, bool nj)
 {
   return nj && std::fpclassify(x) == FP_SUBNORMAL ? std::copysign(0.0f, x) : x;
 }
+u32 FloatBits(const VectorRegister& v, size_t i, bool nj)
+{
+  return std::bit_cast<u32>(Flush(std::bit_cast<float>(v.Get<u32>(i)), nj));
+}
+bool IsNaNBits(u32 x) { return (x & 0x7f800000) == 0x7f800000 && (x & 0x007fffff) != 0; }
+u32 QuietNaN(u32 x) { return x | 0x00400000; }
+u32 SelectNaN(u32 a, u32 b, u32 c = 0)
+{
+  if (IsNaNBits(a)) return QuietNaN(a);
+  if (IsNaNBits(b)) return QuietNaN(b);
+  if (IsNaNBits(c)) return QuietNaN(c);
+  return 0;
+}
+void SetFloatBits(VectorRegister& v, size_t i, u32 x, bool nj)
+{
+  v.Set<u32>(i, std::bit_cast<u32>(Flush(std::bit_cast<float>(x), nj)));
+}
 float GetFloat(const VectorRegister& v, size_t i, bool nj)
 {
   return Flush(std::bit_cast<float>(v.Get<u32>(i)), nj);
@@ -131,27 +149,34 @@ void SetFloat(VectorRegister& v, size_t i, float x, bool nj)
 {
   v.Set<u32>(i, std::bit_cast<u32>(Flush(x, nj)));
 }
-float FPAdd(float a, float b) { return a + b; }
-float FPSub(float a, float b) { return a - b; }
-float FPMax(float a, float b)
+u32 FPBinary(u32 a_bits, u32 b_bits, bool subtract)
 {
-  if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<float>::quiet_NaN();
-  if (a == b) return std::signbit(a) ? b : a;
-  return std::max(a, b);
+  if (const u32 nan = SelectNaN(a_bits, b_bits)) return nan;
+  const float a = std::bit_cast<float>(a_bits), b = std::bit_cast<float>(b_bits);
+  const float result = subtract ? a - b : a + b;
+  return std::isnan(result) ? 0x7fc00000 : std::bit_cast<u32>(result);
 }
-float FPMin(float a, float b)
+u32 FPMinMax(u32 a_bits, u32 b_bits, bool minimum)
 {
-  if (std::isnan(a) || std::isnan(b)) return std::numeric_limits<float>::quiet_NaN();
-  if (a == b) return std::signbit(a) ? a : b;
-  return std::min(a, b);
+  if (const u32 nan = SelectNaN(a_bits, b_bits)) return nan;
+  const float a = std::bit_cast<float>(a_bits), b = std::bit_cast<float>(b_bits);
+  if (a == b)
+    return minimum ? (std::signbit(a) ? a_bits : b_bits) : (std::signbit(a) ? b_bits : a_bits);
+  return std::bit_cast<u32>(minimum ? std::min(a, b) : std::max(a, b));
 }
-VectorRegister FloatBinary(const VectorRegister& a, const VectorRegister& b, bool nj,
-                           float (*fn)(float, float))
+
+class VectorFloatMode
 {
-  VectorRegister r;
-  for (size_t i = 0; i < 4; ++i) SetFloat(r, i, fn(GetFloat(a, i, nj), GetFloat(b, i, nj)), nj);
-  return r;
-}
+public:
+  explicit VectorFloatMode(PowerPCState& state) : m_state(state)
+  {
+    Common::FPU::SetSIMDMode(Common::FPU::ROUND_NEAR, false);
+  }
+  ~VectorFloatMode() { PowerPC::RoundingModeUpdated(m_state); }
+
+private:
+  PowerPCState& m_state;
+};
 
 template <typename From, typename To, bool SignedInput, bool Sat>
 VectorRegister Pack(PowerPCState& state, const VectorRegister& a, const VectorRegister& b)
@@ -210,6 +235,7 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     return;
   }
   state.vector_used = true;
+  const VectorFloatMode vector_float_mode(state);
   if (op->flags & PowerPC::VECTOR_HINT) return;
 
   const u32 d = inst.RD, ai = inst.RA, bi = inst.RB, ci = (inst.hex >> 6) & 31;
@@ -224,16 +250,17 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     {
       const u32 ea = raw_ea & ~u32{15};
       VectorRegister loaded;
-      for (size_t i = 0; i < 16; ++i)
-        SetArchByte(loaded, i, interpreter.m_mmu.Read<u8>(ea + static_cast<u32>(i)));
+      loaded.Set<u64>(0, interpreter.m_mmu.Read<u64>(ea));
+      loaded.Set<u64>(1, interpreter.m_mmu.Read<u64>(ea + 8));
       if (!(state.Exceptions & EXCEPTION_DSI)) state.vr[d] = loaded;
       return;
     }
     case 231: case 487:
     {
       const u32 ea = raw_ea & ~u32{15};
-      for (size_t i = 0; i < 16; ++i)
-        interpreter.m_mmu.Write<u8>(ArchByte(state.vr[d], i), ea + static_cast<u32>(i));
+      interpreter.m_mmu.Write<u64>(state.vr[d].Get<u64>(0), ea);
+      if (!(state.Exceptions & EXCEPTION_DSI))
+        interpreter.m_mmu.Write<u64>(state.vr[d].Get<u64>(1), ea + 8);
       return;
     }
     case 7:
@@ -317,8 +344,16 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
       const bool nj = state.vscr & VSCR_NJ;
       for (size_t i = 0; i < 4; ++i)
       {
-        const float av = GetFloat(a, i, nj), bv = GetFloat(b, i, nj), cv = GetFloat(c, i, nj);
-        SetFloat(r, i, opcode == 46 ? std::fma(av, cv, bv) : -std::fma(av, cv, -bv), nj);
+        const u32 ab = FloatBits(a, i, nj), bb = FloatBits(b, i, nj), cb = FloatBits(c, i, nj);
+        if (const u32 nan = SelectNaN(ab, bb, cb))
+        {
+          r.Set<u32>(i, nan);
+          continue;
+        }
+        const float av = std::bit_cast<float>(ab), bv = std::bit_cast<float>(bb);
+        const float cv = std::bit_cast<float>(cb);
+        const float value = opcode == 46 ? std::fma(av, cv, bv) : -std::fma(av, cv, -bv);
+        SetFloatBits(r, i, std::isnan(value) ? 0x7fc00000 : std::bit_cast<u32>(value), nj);
       }
       break;
     }
@@ -340,7 +375,8 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     case 36: case 37: case 38: case 39: case 40: case 41:
       for (size_t i = 0; i < 4; ++i)
       {
-        int64_t sum = static_cast<s32>(c.Get<u32>(i));
+        int64_t sum = opcode == 38 || opcode == 39 ? c.Get<u32>(i) :
+                                                     static_cast<s32>(c.Get<u32>(i));
         if (opcode == 36 || opcode == 37)
         {
           sum = c.Get<u32>(i);
@@ -379,8 +415,8 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
   }
 
   const u32 encoded = inst.hex & 0x7ff;
-  const bool record = encoded & 1;
-  const u32 opcode = op->form == PowerPC::VectorForm::VXR ? encoded & ~1u : encoded;
+  const bool record = (encoded & 0x400) != 0;
+  const u32 opcode = op->form == PowerPC::VectorForm::VXR ? encoded & ~0x400u : encoded;
   VectorRegister r;
   switch (opcode)
   {
@@ -516,7 +552,7 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
     {
       const VectorRegister& source=i<4?a:b;
       const u32 x=source.Get<u32>(i&3);
-      r.Set<u16>(i,u16(((x>>16)&0x8000)|((x>>11)&0x7c00)|((x>>6)&0x03e0)|((x>>1)&0x001f)));
+      r.Set<u16>(i,u16(((x>>9)&0x8000)|((x>>9)&0x7c00)|((x>>6)&0x03e0)|((x>>3)&0x001f)));
     }
     break;
   case 846: case 974:
@@ -552,10 +588,18 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
 
   case 1540: r.Set<u32>(3,state.vscr&(VSCR_NJ|VSCR_SAT)); break;
   case 1604: state.vscr=b.Get<u32>(3)&(VSCR_NJ|VSCR_SAT); return;
-  case 10: r=FloatBinary(a,b,state.vscr&VSCR_NJ,FPAdd); break;
-  case 74: r=FloatBinary(a,b,state.vscr&VSCR_NJ,FPSub); break;
-  case 1034: r=FloatBinary(a,b,state.vscr&VSCR_NJ,FPMax); break;
-  case 1098: r=FloatBinary(a,b,state.vscr&VSCR_NJ,FPMin); break;
+  case 10: case 74: case 1034: case 1098:
+  {
+    const bool nj=state.vscr&VSCR_NJ;
+    for(size_t i=0;i<4;++i)
+    {
+      const u32 ab=FloatBits(a,i,nj),bb=FloatBits(b,i,nj);
+      const u32 result=opcode==10?FPBinary(ab,bb,false):opcode==74?FPBinary(ab,bb,true):
+                       FPMinMax(ab,bb,opcode==1098);
+      SetFloatBits(r,i,result,nj);
+    }
+    break;
+  }
   case 266: case 330: case 394: case 458: case 522: case 586: case 650: case 714:
   {
     const bool nj=state.vscr&VSCR_NJ;
@@ -618,21 +662,21 @@ void Interpreter::Vector(Interpreter& interpreter, UGeckoInstruction inst)
   case 966:
   {
     const bool nj=state.vscr&VSCR_NJ;
-    bool all_in=true,any_out=false;
+    bool all_in=true;
     for(size_t i=0;i<4;++i)
     {
       const float x=GetFloat(a,i,nj),bound=GetFloat(b,i,nj);
-      const u32 value=(x<-bound?0x80000000u:0)|(x>bound?0x40000000u:0);
-      r.Set<u32>(i,value);all_in&=value==0;any_out|=value!=0;
+      const u32 value=(!(x<=bound)?0x80000000u:0)|(!(x>=-bound)?0x40000000u:0);
+      r.Set<u32>(i,value);all_in&=value==0;
     }
-    if(record)state.cr.SetField(6,(all_in?2:0)|(any_out?4:0));
+    if(record)state.cr.SetField(6,all_in?2:0);
     break;
   }
 
   case 1544: case 1800:
     for(size_t i=0;i<4;++i)
     {
-      int64_t sum=static_cast<s32>(b.Get<u32>(i));
+      int64_t sum=opcode==1544?b.Get<u32>(i):static_cast<s32>(b.Get<u32>(i));
       for(size_t j=0;j<4;++j)sum+=opcode==1544?a.Get<u8>(i*4+j):static_cast<s8>(a.Get<u8>(i*4+j));
       if(opcode==1544)
       {

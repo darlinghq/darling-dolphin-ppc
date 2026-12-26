@@ -33,6 +33,10 @@ constexpr u32 X(u32 op, u32 rd, u32 ra, u32 rb)
 {
   return (31u<<26)|(rd<<21)|(ra<<16)|(rb<<11)|(op<<1);
 }
+constexpr u32 FADD(u32 fd, u32 fa, u32 fb)
+{
+  return (63u << 26) | (fd << 21) | (fa << 16) | (fb << 11) | (21 << 1);
+}
 constexpr u32 SPRField(u32 spr) { return ((spr&31)<<16)|(((spr>>5)&31)<<11); }
 constexpr u32 SC = 0x44000002;
 
@@ -101,7 +105,7 @@ void TestIntegerAndFormatting(PowerPC::CoreType core)
   for(size_t i=0;i<4;++i){m.state.vr[4].Set<u32>(i,0xffffffff);m.state.vr[5].Set<u32>(i,1);}
   m.state.vr[6].Set<u8>(0,127);m.state.vr[7].Set<u8>(0,1);
   for(size_t i=0;i<16;++i)m.state.vr[8].Set<u8>(i,u8(31-i));
-  m.Run({VX(128,3,4,5), VX(768,9,6,7), VX(134|1,10,3,5), VA(43,11,1,2,8),
+  m.Run({VX(128,3,4,5), VX(768,9,6,7), VX(134|0x400,10,3,5), VA(43,11,1,2,8),
          VA(44,12,1,2,0), VX(12,13,1,2), VX(14,14,13,13), VX(780,15,31,0),
          VA(34,16,4,5,5)});
   CHECK(m.state.vr[3].Get<u32>(0)==0);
@@ -142,7 +146,7 @@ void TestFloating(PowerPC::CoreType core)
     m.state.vr[2].Set<u32>(i,std::bit_cast<u32>(2.0f));
     m.state.vr[3].Set<u32>(i,std::bit_cast<u32>(0.5f));
   }
-  m.Run({VX(10,4,1,2),VA(46,5,1,2,3),VX(198|1,6,4,4)});
+  m.Run({VX(10,4,1,2),VA(46,5,1,2,3),VX(198|0x400,6,4,4)});
   CHECK(std::bit_cast<float>(m.state.vr[4].Get<u32>(0))==3.5f);
   CHECK(std::bit_cast<float>(m.state.vr[5].Get<u32>(0))==2.75f);
   CHECK(m.state.cr.GetField(6)==8);
@@ -173,7 +177,8 @@ void TestQemu7400Smoke(PowerPC::CoreType core)
     m.state.vr[1].Set<u8>(i, a[i]);
     m.state.vr[2].Set<u8>(i, b[i]);
   }
-  m.Run({VX(0, 3, 1, 2), VX(768, 4, 1, 2), VX(6 | 1, 5, 1, 2), VX(1540, 6, 0, 0)});
+  m.Run({VX(0, 3, 1, 2), VX(768, 4, 1, 2), VX(6 | 0x400, 5, 1, 2),
+         VX(1540, 6, 0, 0)});
   for (size_t i = 0; i < 16; ++i)
   {
     CHECK(m.state.vr[3].Get<u8>(i) == add[i]);
@@ -182,6 +187,94 @@ void TestQemu7400Smoke(PowerPC::CoreType core)
   }
   CHECK(m.state.vr[6].Get<u32>(3) == 1);
   CHECK(m.state.cr.GetField(6) == 2);
+}
+
+void TestReviewCases(PowerPC::CoreType core)
+{
+  CHECK(VX(6 | 0x400, 5, 1, 2) == 0x10a11406);
+  Machine m(core, true);
+
+  m.state.vr[1].Set<u32>(0, 0x8197af6d);
+  m.Run({VX(782, 3, 1, 1)});
+  CHECK(m.state.vr[3].Get<u16>(0) == 0xcaad);
+
+  m.state.vr[1].Set<u32>(0, std::bit_cast<u32>(2.0f));
+  m.state.vr[2].Set<u32>(0, std::bit_cast<u32>(1.0f));
+  m.Run({VX(966 | 0x400, 3, 1, 2)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0x80000000);
+  CHECK(m.state.cr.GetField(6) == 0);
+  m.state.vr[1].Set<u32>(0, 0x7fc12345);
+  m.Run({VX(966 | 0x400, 3, 1, 2)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0xc0000000);
+  CHECK(m.state.cr.GetField(6) == 0);
+
+  for (size_t i = 0; i < 4; ++i)
+  {
+    m.state.vr[1].Set<u32>(i, 0);
+    m.state.vr[2].Set<u32>(i, 0x80000000);
+    m.state.vr[4].Set<u32>(i, 0x80000000);
+  }
+  m.state.vscr = 0;
+  m.Run({VA(39, 3, 1, 1, 4), VX(1544, 5, 1, 2)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0x80000000);
+  CHECK(m.state.vr[5].Get<u32>(0) == 0x80000000);
+  CHECK((m.state.vscr & 1) == 0);
+}
+
+void TestVectorFloatModeAndNaNs(PowerPC::CoreType core)
+{
+  for (u32 rn = 0; rn < 4; ++rn)
+  {
+    for (u32 ni = 0; ni < 2; ++ni)
+    {
+      for (u32 nj = 0; nj < 2; ++nj)
+      {
+        Machine m(core, true);
+        m.state.fpscr.RN = static_cast<Common::FPU::RoundMode>(rn);
+        m.state.fpscr.NI = ni;
+        PowerPC::RoundingModeUpdated(m.state);
+        m.state.vscr = nj ? 0x10000 : 0;
+        m.state.vr[1].Set<u32>(0, 0x3f800000);
+        m.state.vr[2].Set<u32>(0, 0x33800000);
+        m.state.vr[1].Set<u32>(1, 0);
+        m.state.vr[2].Set<u32>(1, 1);
+        m.Run({VX(10, 3, 1, 2)});
+        CHECK(m.state.vr[3].Get<u32>(0) == 0x3f800000);
+        CHECK(m.state.vr[3].Get<u32>(1) == (nj ? 0u : 1u));
+      }
+    }
+  }
+
+  Machine m(core, true);
+  m.state.vr[1].Set<u32>(0, 0xffc12345);
+  m.state.vr[2].Set<u32>(0, 0x7fc54321);
+  m.state.vr[4].Set<u32>(0, 0x3f800000);
+  m.Run({VX(10, 3, 1, 2), VX(1034, 5, 1, 2), VA(47, 6, 1, 2, 4)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0xffc12345);
+  CHECK(m.state.vr[5].Get<u32>(0) == 0xffc12345);
+  CHECK(m.state.vr[6].Get<u32>(0) == 0xffc12345);
+  m.state.vr[1].Set<u32>(0, 0x3f800000);
+  m.state.vr[2].Set<u32>(0, 0x7f812345);
+  m.Run({VX(74, 3, 1, 2)});
+  CHECK(m.state.vr[3].Get<u32>(0) == 0x7fc12345);
+}
+
+void TestLiveFPRsAcrossNativeVector(PowerPC::CoreType core)
+{
+  Machine m(core, true);
+  m.state.ps[0].SetPS0(std::bit_cast<u64>(1.25));
+  m.state.ps[1].SetPS0(std::bit_cast<u64>(2.5));
+  FillBytes(m.state.vr[1], 0);
+  FillBytes(m.state.vr[2], 16);
+  for (size_t i = 0; i < 16; ++i)
+    m.state.vr[3].Set<u8>(i, static_cast<u8>(31 - i));
+  m.Run({FADD(2,0,1),FADD(3,0,1),FADD(4,0,1),FADD(5,0,1),FADD(6,0,1),FADD(7,0,1),
+         FADD(8,0,1),FADD(9,0,1),FADD(10,0,1),FADD(11,0,1),FADD(12,0,1),FADD(13,0,1),
+         FADD(14,0,1),FADD(15,0,1),VA(42,4,1,2,3),VA(43,5,1,2,3),FADD(16,2,3),
+         FADD(17,4,5),FADD(18,6,7),FADD(19,8,9),FADD(20,10,11),FADD(21,12,13),
+         FADD(22,14,15)});
+  for (size_t i = 16; i <= 22; ++i)
+    CHECK(std::bit_cast<double>(m.state.ps[i].PS0AsU64()) == 7.5);
 }
 }
 
@@ -192,6 +285,6 @@ int main()
                                    PowerPC::CoreType::JIT,
 #endif
   };
-  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);}
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestLiveFPRsAcrossNativeVector(core);}
   return failures?1:0;
 }
