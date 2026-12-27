@@ -160,6 +160,8 @@ public:
                 bool Rc = false, bool carry = false);
   void FloatCompare(UGeckoInstruction inst);
   void UpdateMXCSR();
+  void EnterVectorFloatMode();
+  void LeaveVectorFloatMode();
 
   // OPCODES
   using Instruction = void (Jit64::*)(UGeckoInstruction instCode);
@@ -171,6 +173,8 @@ public:
   void DynaRunTable31(UGeckoInstruction inst);
   void DynaRunTable59(UGeckoInstruction inst);
   void DynaRunTable63(UGeckoInstruction inst);
+
+  void vector_op(UGeckoInstruction inst);
 
   void addx(UGeckoInstruction inst);
   void mulli(UGeckoInstruction inst);
@@ -311,4 +315,6 @@ private:
 
   // The instruction being compiled ran in the interpreter
   bool m_fell_back = false;
+  // Compile-time state: generated execution is currently using AltiVec's fixed RN/NJ MXCSR.
+  bool m_vector_float_mode = false;
 };

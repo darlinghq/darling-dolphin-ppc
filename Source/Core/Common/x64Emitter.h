@@ -718,6 +718,7 @@ public:
   void CVTPD2PS(X64Reg dest, const OpArg& src);
   void CVTSS2SD(X64Reg dest, const OpArg& src);
   void CVTSI2SS(X64Reg dest, const OpArg& src);
+  void CVTSI2SS64(X64Reg dest, OpArg src);
   void CVTSD2SS(X64Reg dest, const OpArg& src);
   void CVTSI2SD(X64Reg dest, const OpArg& src);
   void CVTDQ2PD(X64Reg regOp, const OpArg& arg);
@@ -783,16 +784,25 @@ public:
   void PCMPGTD(X64Reg dest, const OpArg& arg);
 
   void PEXTRW(X64Reg dest, const OpArg& arg, u8 subreg);
+  void PEXTRB(X64Reg dest, const OpArg& arg, u8 subreg);
+  void PEXTRD(X64Reg dest, const OpArg& arg, u8 subreg);
+  void PINSRB(X64Reg dest, const OpArg& arg, u8 subreg);
   void PINSRW(X64Reg dest, const OpArg& arg, u8 subreg);
   void PINSRD(X64Reg dest, const OpArg& arg, u8 subreg);
 
   void PMADDWD(X64Reg dest, const OpArg& arg);
+  void PMULLW(X64Reg dest, const OpArg& arg);
+  void PMULLD(X64Reg dest, const OpArg& arg);
   void PSADBW(X64Reg dest, const OpArg& arg);
 
   void PMAXSW(X64Reg dest, const OpArg& arg);
   void PMAXUB(X64Reg dest, const OpArg& arg);
   void PMINSW(X64Reg dest, const OpArg& arg);
   void PMINUB(X64Reg dest, const OpArg& arg);
+  void PMINUW(X64Reg dest, const OpArg& arg);
+  void PMINUD(X64Reg dest, const OpArg& arg);
+  void PMINSD(X64Reg dest, const OpArg& arg);
+  void PMAXSD(X64Reg dest, const OpArg& arg);
 
   void PMOVMSKB(X64Reg dest, const OpArg& arg);
   void PSHUFD(X64Reg dest, const OpArg& arg, u8 shuffle);
@@ -810,6 +820,7 @@ public:
   void PSLLW(X64Reg reg, u8 shift);
   void PSLLD(X64Reg reg, u8 shift);
   void PSLLQ(X64Reg reg, u8 shift);
+  void PSLLQ(X64Reg reg, const OpArg& arg);
   void PSLLDQ(X64Reg reg, u8 shift);
 
   void PSRAW(X64Reg reg, u8 shift);
@@ -831,6 +842,7 @@ public:
 
   // SSE4: blend instructions
   void PBLENDVB(X64Reg dest, const OpArg& arg);
+  void ROUNDPS(X64Reg dest, const OpArg& arg, u8 mode);
   void BLENDVPS(X64Reg dest, const OpArg& arg);
   void BLENDVPD(X64Reg dest, const OpArg& arg);
   void BLENDPS(X64Reg dest, const OpArg& arg, u8 blend);

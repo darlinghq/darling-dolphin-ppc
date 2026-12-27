@@ -12,6 +12,7 @@
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
 #include "Common/Projection.h"
+#include "Core/PowerPC/VectorOpcodes.h"
 
 namespace PPCTables
 {
@@ -28,6 +29,47 @@ struct GekkoOPTemplate
 
 constexpr GekkoOPTemplate s_unknown_op_info = {0, "unknown_instruction", OpType::Unknown, 0,
                                                FL_ENDBLOCK};
+
+struct VectorInfoTable
+{
+  VectorInfoTable()
+  {
+    for (size_t i = 0; i < PowerPC::s_vector_ops.size(); ++i)
+    {
+      const auto& vector_op = PowerPC::s_vector_ops[i];
+      u64 flags = FL_USE_ALTIVEC;
+      OpType type = OpType::Vector;
+      if (vector_op.flags & PowerPC::VECTOR_LOAD)
+      {
+        flags |= FL_LOADSTORE | FL_IN_A0B;
+        type = OpType::Load;
+      }
+      else if (vector_op.flags & PowerPC::VECTOR_STORE)
+      {
+        flags |= FL_LOADSTORE | FL_IN_A0B;
+        type = OpType::Store;
+      }
+      else if (vector_op.flags & PowerPC::VECTOR_ADDRESS)
+      {
+        flags |= FL_IN_A0B;
+      }
+      info[i] = {vector_op.name, type, 1, flags, &stats[i]};
+    }
+  }
+
+  std::array<GekkoOPStats, PowerPC::s_vector_ops.size()> stats{};
+  std::array<GekkoOPInfo, PowerPC::s_vector_ops.size()> info{};
+};
+
+GekkoOPInfo* GetVectorInfo(UGeckoInstruction inst)
+{
+  const PowerPC::VectorOpInfo* const decoded = PowerPC::DecodeVectorOp(inst);
+  if (!decoded)
+    return nullptr;
+  static VectorInfoTable table;
+  const size_t index = static_cast<size_t>(decoded - PowerPC::s_vector_ops.data());
+  return &table.info[index];
+}
 
 constexpr std::array<GekkoOPTemplate, 49> s_primary_table{{
     {19, "RunTable19", OpType::Subtable, 0, 0},
@@ -475,6 +517,8 @@ constexpr Tables s_tables = []() consteval {
 
 const GekkoOPInfo* GetOpInfo(UGeckoInstruction inst, u32 pc)
 {
+  if (GekkoOPInfo* const vector_info = GetVectorInfo(inst))
+    return vector_info;
   const GekkoOPInfo* info = &s_tables.all_instructions[s_tables.primary_table[inst.OPCD]];
   if (info->type == OpType::Subtable)
   {

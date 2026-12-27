@@ -61,6 +61,33 @@ struct PairedSingle
 // Paired single must be standard layout in order for offsetof to work, which is used by the JITs
 static_assert(std::is_standard_layout<PairedSingle>(), "PairedSingle must be standard layout");
 
+// A vector register is kept in host SIMD order: byte 0 in memory is the least-significant byte of
+// the 128-bit register. On the little-endian hosts supported by this library this lets SSE and NEON
+// operate directly on integer lanes. PowerPC's big-endian byte element N is bytes[15 - N]; the
+// element accessors make that reversal explicit. Quad-word loads and stores reverse all 16 bytes.
+struct alignas(16) VectorRegister
+{
+  u8 bytes[16]{};
+
+  template <typename T>
+  T Get(size_t element) const
+  {
+    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 8);
+    T value;
+    std::memcpy(&value, bytes + sizeof(bytes) - (element + 1) * sizeof(T), sizeof(T));
+    return value;
+  }
+
+  template <typename T>
+  void Set(size_t element, T value)
+  {
+    static_assert(std::is_unsigned_v<T> && sizeof(T) <= 8);
+    std::memcpy(bytes + sizeof(bytes) - (element + 1) * sizeof(T), &value, sizeof(T));
+  }
+};
+static_assert(sizeof(VectorRegister) == 16);
+static_assert(std::is_trivially_copyable_v<VectorRegister>);
+
 // This contains the entire user-mode state of the emulated PowerPC CPU.
 //
 // The layout is the one upstream's JITs address. To minimize code size on x86, as much useful stuff
@@ -137,6 +164,13 @@ struct PowerPCState
   // host copies from another context holds the right ones by the next unlinked jump.
   const std::atomic<bool>* pending_invalidations = nullptr;
   JitBlock** fast_block_map = nullptr;
+
+  // Kept after the fields addressed with short JIT displacements. VSCR uses architectural bit
+  // numbering: NJ is represented by host bit 16 and sticky SAT by host bit 0.
+  alignas(16) VectorRegister vr[32];
+  u32 vscr = 0;
+  bool has_altivec = false;
+  bool vector_used = false;
 
   void UpdateCR1()
   {

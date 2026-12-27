@@ -8,6 +8,7 @@
 #include "Common/Assert.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/PPCTables.h"
+#include "Core/PowerPC/VectorOpcodes.h"
 
 namespace
 {
@@ -17,8 +18,33 @@ struct Jit64OpTemplate
   Jit64::Instruction fn;
 };
 
-constexpr std::array<Jit64OpTemplate, 49> s_primary_table{{
+bool IsVectorFloatInstruction(UGeckoInstruction inst)
+{
+  const PowerPC::VectorOpInfo* const info = PowerPC::DecodeVectorOp(inst);
+  if (info == nullptr || info->form == PowerPC::VectorForm::X)
+    return false;
+  if (info->form == PowerPC::VectorForm::VA)
+  {
+    const u32 op = inst.hex & 0x3f;
+    return op == 46 || op == 47;
+  }
+  const u32 op = inst.hex & 0x3ff;
+  switch (op)
+  {
+  case 10: case 74: case 1034: case 1098:
+  case 266: case 330: case 394: case 458:
+  case 522: case 586: case 650: case 714:
+  case 778: case 842: case 906: case 970:
+  case 198: case 454: case 710: case 966:
+    return true;
+  default:
+    return false;
+  }
+}
+
+constexpr std::array<Jit64OpTemplate, 50> s_primary_table{{
     {3, &Jit64::twX},              // twi
+    {4, &Jit64::vector_op},        // AltiVec VX/VXR/VA forms
     {19, &Jit64::DynaRunTable19},  // RunTable19
     {31, &Jit64::DynaRunTable31},  // RunTable31
     {59, &Jit64::DynaRunTable59},  // RunTable59
@@ -93,7 +119,7 @@ constexpr std::array<Jit64OpTemplate, 12> s_table19{{
     {150, &Jit64::isync},  // isync
 }};
 
-constexpr std::array<Jit64OpTemplate, 92> s_table31{{
+constexpr std::array<Jit64OpTemplate, 107> s_table31{{
     {4, &Jit64::twX},         // tw
     {266, &Jit64::addx},      // addx
     {778, &Jit64::addx},      // addox
@@ -193,6 +219,22 @@ constexpr std::array<Jit64OpTemplate, 92> s_table31{{
     {727, &Jit64::stfXXX},  // stfdx
     {759, &Jit64::stfXXX},  // stfdux
     {983, &Jit64::stfiwx},  // stfiwx
+
+    {7, &Jit64::vector_op},    // lvebx
+    {39, &Jit64::vector_op},   // lvehx
+    {71, &Jit64::vector_op},   // lvewx
+    {6, &Jit64::vector_op},    // lvsl
+    {38, &Jit64::vector_op},   // lvsr
+    {103, &Jit64::vector_op},  // lvx
+    {359, &Jit64::vector_op},  // lvxl
+    {135, &Jit64::vector_op},  // stvebx
+    {167, &Jit64::vector_op},  // stvehx
+    {199, &Jit64::vector_op},  // stvewx
+    {231, &Jit64::vector_op},  // stvx
+    {487, &Jit64::vector_op},  // stvxl
+    {342, &Jit64::vector_op},  // dst/dstt
+    {374, &Jit64::vector_op},  // dstst/dststt
+    {822, &Jit64::vector_op},  // dss/dssall
 }};
 
 // Single-precision FP arithmetic (fadds, fsubs, fmuls, fdivs, fmadds, fmsubs, fnmadds, fnmsubs,
@@ -350,6 +392,8 @@ void Jit64::DynaRunTable63(UGeckoInstruction inst)
 
 void Jit64::CompileInstruction(PPCAnalyst::CodeOp& op)
 {
+  if (!IsVectorFloatInstruction(op.inst))
+    LeaveVectorFloatMode();
   m_fell_back = false;
   (this->*s_dyna_op_table[op.inst.OPCD])(op.inst);
 

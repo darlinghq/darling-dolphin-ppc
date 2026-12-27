@@ -8,6 +8,30 @@ target_link_libraries(dolphin-ppc-interpreter-test PRIVATE dolphin-ppc Threads::
 set_target_properties(dolphin-ppc-interpreter-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 add_test(NAME interpreter COMMAND dolphin-ppc-interpreter-test)
 
+add_executable(dolphin-ppc-vector-test VectorTest.cpp)
+target_link_libraries(dolphin-ppc-vector-test PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+add_test(NAME vector COMMAND dolphin-ppc-vector-test)
+
+add_executable(dolphin-ppc-vector-native-test VectorNativeTest.cpp)
+target_link_libraries(dolphin-ppc-vector-native-test PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-native-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+add_test(NAME vector-native COMMAND dolphin-ppc-vector-native-test ${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle.tsv)
+
+add_executable(dolphin-ppc-vector-kernel-bench VectorKernelBench.cpp)
+target_link_libraries(dolphin-ppc-vector-kernel-bench PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-kernel-bench PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+
+add_executable(dolphin-ppc-vector-differential VectorDifferential.cpp)
+target_link_libraries(dolphin-ppc-vector-differential PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-vector-differential PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME vector-oracle
+	COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_altivec_oracle.py
+		$<TARGET_FILE:dolphin-ppc-vector-differential>
+		${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle.tsv
+		${CMAKE_CURRENT_SOURCE_DIR}/altivec-oracle-cases.bin)
+
 add_executable(dolphin-ppc-diff-test DiffTest.cpp DiffGroups.cpp DiffBranch.cpp DiffLoadStore.cpp DiffSysReg.cpp DiffFP.cpp DiffFPArith.cpp DiffFPConv.cpp DiffFPSCR.cpp)
 target_link_libraries(dolphin-ppc-diff-test PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-diff-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)

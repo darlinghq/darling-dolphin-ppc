@@ -6,6 +6,7 @@
 #include <array>
 
 #include "Core/PowerPC/Gekko.h"
+#include "Core/PowerPC/VectorOpcodes.h"
 
 namespace
 {
@@ -366,6 +367,8 @@ constexpr std::array<Interpreter::Instruction, 1024> s_interpreter_op_table63 = 
 
 Interpreter::Instruction Interpreter::GetInterpreterOp(UGeckoInstruction inst)
 {
+  if (PowerPC::DecodeVectorOp(inst))
+    return Interpreter::Vector;
   // Check for the appropriate subtable ahead of time.
   // (This is used by the cached interpreter and JIT, and called once per instruction, so spending a
   // bit of extra time to optimise is worthwhile)
@@ -386,13 +389,21 @@ Interpreter::Instruction Interpreter::GetInterpreterOp(UGeckoInstruction inst)
 
 void Interpreter::RunInterpreterOp(Interpreter& interpreter, UGeckoInstruction inst)
 {
+  if (PowerPC::DecodeVectorOp(inst))
+  {
+    Interpreter::Vector(interpreter, inst);
+    return;
+  }
   // Will handle subtables using RunTable4 etc.
   s_interpreter_op_table[inst.OPCD](interpreter, inst);
 }
 
 void Interpreter::RunTable4(Interpreter& interpreter, UGeckoInstruction inst)
 {
-  s_interpreter_op_table4[inst.SUBOP10](interpreter, inst);
+  if (PowerPC::DecodeVectorOp(inst))
+    Interpreter::Vector(interpreter, inst);
+  else
+    s_interpreter_op_table4[inst.SUBOP10](interpreter, inst);
 }
 void Interpreter::RunTable19(Interpreter& interpreter, UGeckoInstruction inst)
 {
@@ -400,7 +411,10 @@ void Interpreter::RunTable19(Interpreter& interpreter, UGeckoInstruction inst)
 }
 void Interpreter::RunTable31(Interpreter& interpreter, UGeckoInstruction inst)
 {
-  s_interpreter_op_table31[inst.SUBOP10](interpreter, inst);
+  if (PowerPC::DecodeVectorOp(inst))
+    Interpreter::Vector(interpreter, inst);
+  else
+    s_interpreter_op_table31[inst.SUBOP10](interpreter, inst);
 }
 void Interpreter::RunTable59(Interpreter& interpreter, UGeckoInstruction inst)
 {

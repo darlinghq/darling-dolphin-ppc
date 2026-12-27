@@ -71,6 +71,7 @@ enum InstructionFlags : u64
   // Raises the privileged-instruction exception in user mode, so the JITs run it through the
   // interpreter.
   FL_PRIVILEGED = (1ull << 40),
+  FL_USE_ALTIVEC = (1ull << 41),
 };
 
 enum class OpType
@@ -92,6 +93,7 @@ enum class OpType
   InstructionCache,
   Branch,
   Unknown,
+  Vector,
 };
 
 struct GekkoOPStats

@@ -16,6 +16,7 @@
 namespace PowerPC
 {
 struct PowerPCState;
+struct VectorRegister;
 
 struct TryReadInstResult
 {
@@ -33,7 +34,7 @@ class MMU
 public:
   // The widest guest access, in bytes (lfd, stfd). A fault at base + 2^32 + n, n < MAX_ACCESS, is a
   // straddling access's: the JIT's fastmem filters accept it and the slow path wraps it.
-  static constexpr uintptr_t MAX_ACCESS = 8;
+  static constexpr uintptr_t MAX_ACCESS = 16;
 
   // `ppc_state` is the state of the thread that uses this view: the accesses of the JIT's slow path
   // raise a DSI in it when the host faults.
@@ -160,4 +161,6 @@ void WriteU16SwapFromJit(MMU& mmu, u32 var, u32 address);
 void WriteU32SwapFromJit(MMU& mmu, u32 var, u32 address);
 void WriteU64SwapFromJit(MMU& mmu, u64 var, u32 address);
 u32 CompareAndSwapRaw32FromJit(MMU& mmu, u32 address, u32 expected, u32 desired);
+void ReadVectorFromJit(MMU& mmu, u32 address, VectorRegister* destination);
+void WriteVectorFromJit(MMU& mmu, u32 address, const VectorRegister* source);
 }  // namespace PowerPC

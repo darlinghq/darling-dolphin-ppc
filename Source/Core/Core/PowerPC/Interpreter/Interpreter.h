@@ -95,6 +95,7 @@ public:
   void SetHost(PowerPC::Host* host) { m_frame->host = host; }
 
   static void unknown_instruction(Interpreter& interpreter, UGeckoInstruction inst);
+  static void Vector(Interpreter& interpreter, UGeckoInstruction inst);
 
   // Branch Instructions
   static void bx(Interpreter& interpreter, UGeckoInstruction inst);
