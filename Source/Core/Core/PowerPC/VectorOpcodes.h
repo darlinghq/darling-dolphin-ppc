@@ -24,6 +24,7 @@ enum VectorOpFlags : u8
   VECTOR_LOAD = 1 << 0,
   VECTOR_STORE = 1 << 1,
   VECTOR_HINT = 1 << 2,
+  VECTOR_ADDRESS = 1 << 3,  // reads rA and rB, without an access of memory
 };
 
 struct VectorOpInfo
@@ -122,8 +123,8 @@ inline constexpr std::array<VectorOpInfo, 159> s_vector_ops{{
     {"mfvscr", 1540, VectorForm::VX}, {"mtvscr", 1604, VectorForm::VX},
 
     {"lvebx", 7, VectorForm::X, VECTOR_LOAD}, {"lvehx", 39, VectorForm::X, VECTOR_LOAD},
-    {"lvewx", 71, VectorForm::X, VECTOR_LOAD}, {"lvsl", 6, VectorForm::X},
-    {"lvsr", 38, VectorForm::X}, {"lvx", 103, VectorForm::X, VECTOR_LOAD},
+    {"lvewx", 71, VectorForm::X, VECTOR_LOAD}, {"lvsl", 6, VectorForm::X, VECTOR_ADDRESS},
+    {"lvsr", 38, VectorForm::X, VECTOR_ADDRESS}, {"lvx", 103, VectorForm::X, VECTOR_LOAD},
     {"lvxl", 359, VectorForm::X, VECTOR_LOAD},
     {"stvebx", 135, VectorForm::X, VECTOR_STORE},
     {"stvehx", 167, VectorForm::X, VECTOR_STORE},

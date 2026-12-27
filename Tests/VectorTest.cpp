@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <vector>
 
 #include <sys/mman.h>
@@ -38,6 +39,10 @@ constexpr u32 XV(u32 op, u32 vd, u32 ra, u32 rb)
 constexpr u32 X(u32 op, u32 rd, u32 ra, u32 rb)
 {
   return (31u<<26)|(rd<<21)|(ra<<16)|(rb<<11)|(op<<1);
+}
+constexpr u32 ADDI(u32 rd, u32 ra, s32 value)
+{
+  return (14u << 26) | (rd << 21) | (ra << 16) | (static_cast<u32>(value) & 0xffff);
 }
 constexpr u32 FADD(u32 fd, u32 fa, u32 fb)
 {
@@ -84,7 +89,7 @@ struct Machine
     context.SetHost(&host);
     CHECK(context.SetInterpretedHits(0));
   }
-  void Run(std::initializer_list<u32> words)
+  void Run(const std::vector<u32>& words)
   {
     u32 pc=0x1000;
     for(u32 word:words){mmu.Write<u32>(word,pc);pc+=4;}
@@ -534,6 +539,93 @@ void TestVectorEndAddressFaults(PowerPC::CoreType core)
   munmap(reinterpret_cast<void*>(base), block);
   munmap(reinterpret_cast<void*>(base + four_gib - block), block);
 }
+
+// The registers an instruction reads have to be known to the translator, or it drops a value that a later instruction
+// overwrites: lvsl and lvsr read rA and rB although they do not access memory.
+void TestAddressRegistersOfPermuteLoads(PowerPC::CoreType core)
+{
+  for (const u32 op : {6u, 38u})
+  {
+    Machine m(core, true);
+    m.state.gpr[3] = 0x4002;
+    m.state.gpr[4] = 0x20;
+    m.Run({ADDI(3, 3, 1), ADDI(4, 4, 2), XV(op, 1, 4, 3), ADDI(3, 0, 9), ADDI(4, 0, 8)});
+    CHECK(m.state.vr[1].Get<u8>(0) == (op == 6 ? 5 : 11));
+    CHECK(m.state.gpr[3] == 9);
+    CHECK(m.state.gpr[4] == 8);
+  }
+}
+
+// Random mixtures of vector and integer instructions end in the same state as on the interpreter.
+void TestMixedPrograms(PowerPC::CoreType core)
+{
+  std::mt19937 random(7400);
+  const auto below = [&](u32 n) { return static_cast<u32>(random() % n); };
+  for (int round = 0; round < 400; ++round)
+  {
+    // r10 is the base of the data and stays as it is; every index register is masked right before its use
+    std::vector<u32> words;
+    for (int i = 0; i < 24; ++i)
+    {
+      const u32 d = 3 + below(4), a = 3 + below(4), b = 3 + below(4);
+      const u32 vd = below(6), va = below(6), vb = below(6);
+      switch (below(9))
+      {
+      case 0:
+        words.push_back(ADDI(d, below(3) ? a : 0, static_cast<s32>(below(0x4000)) - 0x2000));
+        break;
+      case 1:
+        words.push_back(X(266, d, a, b));  // add
+        break;
+      case 2:
+        words.push_back((31u << 26) | ((below(2) ? 6u : below(8)) << 23) | (a << 16) | (b << 11));  // cmpw
+        break;
+      case 3:
+        words.push_back(X(19, d, 0, 0));  // mfcr
+        break;
+      case 4:
+        words.push_back(XV(below(2) ? 6 : 38, vd, below(3) ? a : 0, b));
+        break;
+      case 5:
+        words.push_back(VX(6 | (below(2) ? 0x400 : 0), vd, va, vb));  // vcmpequb
+        break;
+      case 6:
+        words.push_back(below(2) ? VX(128, vd, va, vb) : VA(43, vd, va, vb, below(6)));  // vadduwm, vperm
+        break;
+      default:
+      {
+        static constexpr std::array ops{103u, 231u, 7u, 39u, 71u, 135u, 167u, 199u};
+        words.push_back((21u << 26) | (a << 21) | (b << 16) | (18 << 6) | (31 << 1));  // rlwinm b,a,0,18,31
+        words.push_back(XV(ops[below(ops.size())], vd, 10, b));
+        break;
+      }
+      }
+    }
+    Machine expected(PowerPC::CoreType::Interpreter, true);
+    Machine got(core, true);
+    const u32 seed = random();
+    for (Machine* m : {&expected, &got})
+    {
+      std::mt19937 values(seed);
+      for (u32 r = 3; r < 7; ++r)
+        m->state.gpr[r] = values();
+      m->state.gpr[10] = 0x8000;
+      for (u32 v = 0; v < 6; ++v)
+        for (size_t i = 0; i < 4; ++i)
+          m->state.vr[v].Set<u32>(i, values());
+      for (size_t i = 0x8000; i < 0x10000; ++i)
+        m->memory[i] = static_cast<u8>(values() >> 7);
+      m->Run(words);
+    }
+    bool same = expected.state.cr.Get() == got.state.cr.Get() && expected.memory == got.memory;
+    for (u32 r = 0; r < 32; ++r)
+      same = same && expected.state.gpr[r] == got.state.gpr[r];
+    for (u32 v = 0; v < 6; ++v)
+      for (size_t i = 0; i < 4; ++i)
+        same = same && expected.state.vr[v].Get<u32>(i) == got.state.vr[v].Get<u32>(i);
+    CHECK(same);
+  }
+}
 }
 
 int main()
@@ -549,6 +641,7 @@ int main()
                                    PowerPC::CoreType::JIT,
 #endif
   };
-  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestVectorFloatModeRestoration(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);TestVectorEndAddressFaults(core);}
+  for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestVectorFloatModeRestoration(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);TestVectorEndAddressFaults(core);
+    TestAddressRegistersOfPermuteLoads(core);TestMixedPrograms(core);}
   return failures?1:0;
 }

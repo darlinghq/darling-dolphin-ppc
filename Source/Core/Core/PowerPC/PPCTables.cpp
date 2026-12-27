@@ -49,6 +49,10 @@ struct VectorInfoTable
         flags |= FL_LOADSTORE | FL_IN_A0B;
         type = OpType::Store;
       }
+      else if (vector_op.flags & PowerPC::VECTOR_ADDRESS)
+      {
+        flags |= FL_IN_A0B;
+      }
       info[i] = {vector_op.name, type, 1, flags, &stats[i]};
     }
   }

@@ -12,6 +12,7 @@
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PPCTables.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/PowerPC/VectorOpcodes.h"
 
 namespace PPCAnalyst
 {
@@ -55,6 +56,13 @@ static u32 GetSPRIndex(UGeckoInstruction inst)
 {
   DEBUG_ASSERT(IsMfspr(inst) || IsMtspr(inst));
   return (inst.SPRU << 5) | (inst.SPRL & 0x1F);
+}
+
+// The compares of vectors with the record bit report in CR6.
+static bool IsVectorCompareRecord(UGeckoInstruction inst)
+{
+  const PowerPC::VectorOpInfo* const info = PowerPC::DecodeVectorOp(inst);
+  return info && info->form == PowerPC::VectorForm::VXR && (inst.hex & 0x400) != 0;
 }
 
 static bool InstructionCanEndBlock(const CodeOp& op)
@@ -261,6 +269,8 @@ void PPCAnalyzer::SetInstructionStats(CodeBlock* block, CodeOp* code,
     code->crOut[1] = true;
   else if (opinfo->type == OpType::CR)
     code->crOut[code->inst.CRBD >> 2] = true;
+  else if (opinfo->type == OpType::Vector && IsVectorCompareRecord(code->inst))
+    code->crOut[6] = true;
 
   code->wantsFPRF = (opinfo->flags & FL_READ_FPRF) != 0;
   code->outputFPRF = (opinfo->flags & FL_SET_FPRF) != 0;
