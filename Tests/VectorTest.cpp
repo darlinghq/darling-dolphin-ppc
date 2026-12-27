@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Lubos Dolezel
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <csignal>
@@ -61,6 +62,25 @@ void HostFaultHandler(int signal, siginfo_t* info, void* context)
     std::signal(signal, SIG_DFL);
 }
 
+// What a program can see of the processor.
+struct Registers
+{
+  Registers(const PowerPC::PowerPCState& state)
+      : pc(state.pc), cr(state.cr.Get()), dar(state.spr[SPR_DAR]), exceptions(state.Exceptions),
+        vrsave(state.spr[256])
+  {
+    std::copy_n(std::begin(state.gpr), gpr.size(), gpr.begin());
+    for (size_t v = 0; v < vr.size(); ++v)
+      for (size_t i = 0; i < 4; ++i)
+        vr[v][i] = state.vr[v].Get<u32>(i);
+  }
+  bool operator==(const Registers&) const = default;
+
+  u32 pc, cr, dar, exceptions, vrsave;
+  std::array<u32, 32> gpr;
+  std::array<std::array<u32, 4>, 32> vr;
+};
+
 class Host final : public PowerPC::Host
 {
 public:
@@ -69,6 +89,8 @@ public:
   {
     ++exceptions;
     exception_bits = state.Exceptions;
+    if (record_faults)
+      faults.emplace_back(state);
     state.Exceptions = 0;
     state.npc = state.pc + 4;
   }
@@ -76,6 +98,8 @@ public:
   PowerPC::CPUContext* context{};
   int exceptions{};
   u32 exception_bits{};
+  bool record_faults{};
+  std::vector<Registers> faults;
 };
 
 struct Machine
@@ -556,20 +580,106 @@ void TestAddressRegistersOfPermuteLoads(PowerPC::CoreType core)
   }
 }
 
-// Random mixtures of vector and integer instructions end in the same state as on the interpreter.
+// A program in memory of its own whose last 16 KiB cannot be accessed.
+struct FaultingMachine
+{
+  static constexpr size_t SIZE = 0x10000;
+  static constexpr u32 CODE = 0x1000;
+  static constexpr u32 DATA = 0x8000;
+  static constexpr u32 HOLE = 0xc000;
+
+  explicit FaultingMachine(PowerPC::CoreType core)
+      : memory(static_cast<u8*>(
+            mmap(nullptr, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0))),
+        context(reinterpret_cast<uintptr_t>(memory), core, PowerPC::CPUContext::DEFAULT_CODE_SIZE,
+                true),
+        state(context.GetPPCState())
+  {
+    CHECK(memory != MAP_FAILED);
+    CHECK(mprotect(memory + HOLE, SIZE - HOLE, PROT_NONE) == 0);
+    host.context = &context;
+    host.record_faults = true;
+    context.SetHost(&host);
+    CHECK(context.SetInterpretedHits(0));
+  }
+  ~FaultingMachine() { munmap(memory, SIZE); }
+  FaultingMachine(const FaultingMachine&) = delete;
+  FaultingMachine& operator=(const FaultingMachine&) = delete;
+
+  void Run(const std::vector<u32>& words)
+  {
+    u32 address = CODE;
+    for (const u32 word : words)
+    {
+      context.GetMMU().Write<u32>(word, address);
+      address += 4;
+    }
+    context.GetMMU().Write<u32>(SC, address);
+    state.pc = CODE;
+    context.Run(host, 1000);
+  }
+  bool SameAs(const FaultingMachine& other) const
+  {
+    return Registers(state) == Registers(other.state) && host.faults == other.host.faults &&
+           std::memcmp(memory, other.memory, HOLE) == 0;
+  }
+
+  u8* memory;
+  PowerPC::CPUContext context;
+  PowerPC::PowerPCState& state;
+  Host host;
+};
+
+// A load or store that faults after its address registers were changed, which a later instruction overwrites, shows the
+// changed values to the handler.
+void TestFaultAfterChangedAddress(PowerPC::CoreType core)
+{
+  for (const u32 op : {103u, 231u, 7u, 39u, 71u, 135u, 167u, 199u})
+  {
+    FaultingMachine m(core);
+    m.state.gpr[3] = 0xb000;
+    m.state.gpr[4] = 0x10;
+    m.Run({ADDI(3, 3, 0x1000), ADDI(4, 4, 0x20), VX(6 | 0x400, 2, 1, 1), XV(op, 1, 4, 3), ADDI(3, 0, 9),
+           ADDI(4, 0, 8), X(19, 5, 0, 0)});
+    CHECK(m.host.faults.size() == 1);
+    if (m.host.faults.size() != 1)
+      continue;
+    const Registers& at_fault = m.host.faults[0];
+    CHECK(at_fault.pc == FaultingMachine::CODE + 12);
+    CHECK(at_fault.gpr[3] == 0xc000 && at_fault.gpr[4] == 0x30);
+    CHECK(((at_fault.cr >> 4) & 15) == 8);
+    CHECK(m.state.gpr[3] == 9 && m.state.gpr[4] == 8);
+  }
+}
+
+// CR6 of a recording compare, read in the block after the one with the compare; an integer compare wrote it before.
+void TestCompareResultInNextBlock(PowerPC::CoreType core)
+{
+  FaultingMachine m(core);
+  m.state.vr[2].Set<u8>(0, 1);
+  constexpr u32 CMPWI_CR6 = (11u << 26) | (6u << 23) | (3u << 16) | 5;  // cmpwi cr6,r3,5
+  m.Run({CMPWI_CR6, VX(6 | 0x400, 3, 1, 1), B(4), X(19, 4, 0, 0), CMPWI_CR6, VX(6 | 0x400, 3, 1, 2),
+         B(4), X(19, 5, 0, 0)});
+  CHECK(((m.state.gpr[4] >> 4) & 15) == 8);
+  CHECK(((m.state.gpr[5] >> 4) & 15) == 0);
+}
+
+// Random mixtures of vector and integer instructions, with faults and in several blocks, end in the same state as on the
+// interpreter, and every fault shows the same registers.
 void TestMixedPrograms(PowerPC::CoreType core)
 {
   std::mt19937 random(7400);
   const auto below = [&](u32 n) { return static_cast<u32>(random() % n); };
-  for (int round = 0; round < 400; ++round)
+  size_t faults = 0;
+  for (int round = 0; round < 600; ++round)
   {
     // r10 is the base of the data and stays as it is; every index register is masked right before its use
     std::vector<u32> words;
-    for (int i = 0; i < 24; ++i)
+    for (int i = 0; i < 32; ++i)
     {
       const u32 d = 3 + below(4), a = 3 + below(4), b = 3 + below(4);
       const u32 vd = below(6), va = below(6), vb = below(6);
-      switch (below(9))
+      switch (below(12))
       {
       case 0:
         words.push_back(ADDI(d, below(3) ? a : 0, static_cast<s32>(below(0x4000)) - 0x2000));
@@ -592,39 +702,41 @@ void TestMixedPrograms(PowerPC::CoreType core)
       case 6:
         words.push_back(below(2) ? VX(128, vd, va, vb) : VA(43, vd, va, vb, below(6)));  // vadduwm, vperm
         break;
+      case 7:
+        words.push_back(B(4));  // the next instruction begins a block
+        break;
+      case 8:
+        words.push_back(XV(below(2) ? 342 : 374, 0, a, b));  // dst, dstst
+        break;
       default:
       {
         static constexpr std::array ops{103u, 231u, 7u, 39u, 71u, 135u, 167u, 199u};
-        words.push_back((21u << 26) | (a << 21) | (b << 16) | (18 << 6) | (31 << 1));  // rlwinm b,a,0,18,31
+        words.push_back((21u << 26) | (a << 21) | (b << 16) | (17 << 6) | (31 << 1));  // rlwinm b,a,0,17,31
         words.push_back(XV(ops[below(ops.size())], vd, 10, b));
         break;
       }
       }
     }
-    Machine expected(PowerPC::CoreType::Interpreter, true);
-    Machine got(core, true);
+    FaultingMachine expected(PowerPC::CoreType::Interpreter);
+    FaultingMachine got(core);
     const u32 seed = random();
-    for (Machine* m : {&expected, &got})
+    for (FaultingMachine* m : {&expected, &got})
     {
       std::mt19937 values(seed);
       for (u32 r = 3; r < 7; ++r)
         m->state.gpr[r] = values();
-      m->state.gpr[10] = 0x8000;
+      m->state.gpr[10] = FaultingMachine::DATA;
       for (u32 v = 0; v < 6; ++v)
         for (size_t i = 0; i < 4; ++i)
           m->state.vr[v].Set<u32>(i, values());
-      for (size_t i = 0x8000; i < 0x10000; ++i)
+      for (size_t i = FaultingMachine::DATA; i < FaultingMachine::HOLE; ++i)
         m->memory[i] = static_cast<u8>(values() >> 7);
       m->Run(words);
     }
-    bool same = expected.state.cr.Get() == got.state.cr.Get() && expected.memory == got.memory;
-    for (u32 r = 0; r < 32; ++r)
-      same = same && expected.state.gpr[r] == got.state.gpr[r];
-    for (u32 v = 0; v < 6; ++v)
-      for (size_t i = 0; i < 4; ++i)
-        same = same && expected.state.vr[v].Get<u32>(i) == got.state.vr[v].Get<u32>(i);
-    CHECK(same);
+    CHECK(got.SameAs(expected));
+    faults += expected.host.faults.size();
   }
+  CHECK(faults > 100);
 }
 }
 
@@ -642,6 +754,7 @@ int main()
 #endif
   };
   for(auto core:cores){TestOff(core);TestIntegerAndFormatting(core);TestMemoryAndControl(core);TestFloating(core);TestQemu7400Smoke(core);TestReviewCases(core);TestVectorFloatModeAndNaNs(core);TestVectorFloatModeRestoration(core);TestLiveFPRsAcrossNativeVector(core);TestVectorFaults(core);TestVectorEndAddressFaults(core);
-    TestAddressRegistersOfPermuteLoads(core);TestMixedPrograms(core);}
+    TestAddressRegistersOfPermuteLoads(core);TestFaultAfterChangedAddress(core);
+    TestCompareResultInNextBlock(core);TestMixedPrograms(core);}
   return failures?1:0;
 }
