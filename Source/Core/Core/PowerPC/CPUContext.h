@@ -30,15 +30,15 @@ class CPUContext
 {
 public:
   // The code space of a translating core. A context that fills it clears it and translates on.
-  static constexpr size_t DEFAULT_CODE_SIZE = 32 * 1024 * 1024;
+  static constexpr size_t DEFAULT_CODE_SIZE = 64 * 1024 * 1024;
 
   // `mmu_base` is the host address of guest address 0. The state starts in user mode, with the
   // floating-point unit available. The caller keeps at least one host page after mmu_base + 2^32
   // inaccessible, for the JIT's accesses that straddle the top of the guest's memory (MMU.h).
   // `core` runs the guest's code in Run; the JIT is not built yet.
   // `code_size` is the code space of a translating core: the near code space for Jit64, and for
-  // JitArm64 all four regions (two near, two far), so a block must fit in a quarter of it (the
-  // interpreter has none).
+  // JitArm64 all four regions (two near and two far, split 3:5), so a block's near code must fit
+  // in 3/16 of it and its far code in 5/16 of it (the interpreter has none).
   explicit CPUContext(uintptr_t mmu_base, CoreType core = CoreType::Interpreter,
                       size_t code_size = DEFAULT_CODE_SIZE);
   CPUContext(const CPUContext&) = delete;

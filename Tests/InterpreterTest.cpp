@@ -3120,6 +3120,27 @@ void TestFullCodeRegion()
     std::fputs(result.output.c_str(), stdout);
   CHECK_EQ(filled, true);
 }
+
+// JitArm64 emits farcode for every loadstore slow path, so far regions must be sized larger than
+// near regions (5:3 split) to avoid flushing while near regions are still mostly empty.
+void TestFarCodeRegionBudget()
+{
+  if (g_core != PowerPC::CoreType::JIT)
+    return;
+  Machine m;
+  size_t near_free = 0, far_free = 0;
+  for (const auto& [name, free_bytes] : m.context.GetFreeCodeBytes())
+  {
+    if (name.starts_with("near"))
+      near_free += free_bytes;
+    else if (name.starts_with("far"))
+      far_free += free_bytes;
+  }
+  // At 64 MiB default (24 MiB near + 40 MiB far), verify both sides of the 3:5 budget.
+  CHECK_EQ(near_free >= 22 * 1024 * 1024, true);
+  CHECK_EQ(far_free > near_free, true);
+  CHECK_EQ(far_free >= 38 * 1024 * 1024, true);
+}
 #endif
 
 // What a host does in TimeBase, which a block-based core calls from inside a block (mftb)
@@ -4690,8 +4711,8 @@ PowerPC::CoreType g_fallback_core;
 // says so (the cores abort in the common allocation code when a mapping fails)
 void RunWithoutCodeSpace()
 {
-  // The pages in use now, plus room for a context and its 64 KiB of guest memory, but not for the
-  // 32 MiB of code space
+  // The pages in use now, plus room for a context and its 64 KiB of guest memory, but not for
+  // DEFAULT_CODE_SIZE (64 MiB) of code space
   size_t pages = 0;
   if (FILE* statm = std::fopen("/proc/self/statm", "r"))
   {
@@ -4805,6 +4826,7 @@ int main()
       {"TinyCodeSpace", TestTinyCodeSpace},
 #ifdef _M_ARM_64
       {"FullCodeRegion", TestFullCodeRegion},
+      {"FarCodeRegionBudget", TestFarCodeRegionBudget},
 #endif
       {"SignalStack", TestSignalStack},
       {"ClearCacheInNestedRun", TestClearCacheInNestedRun},

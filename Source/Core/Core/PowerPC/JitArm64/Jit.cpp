@@ -41,11 +41,13 @@ bool JitArm64::Init()
 
   RefreshConfig();
 
-  // Every guest thread has a context, so the code space is split into four equal regions (by
-  // default 8 MiB each), not upstream's 64 MiB each. The far regions are as big as the near ones
-  // because JitArm64 always emits farcode for the slow path of each loadstore instruction.
-  const size_t NEAR_CODE_SIZE = (m_code_size / 4) & ~size_t{3};
-  const size_t FAR_CODE_SIZE = NEAR_CODE_SIZE;
+  // Every guest thread has a context, so the code space is split into four regions rather than
+  // upstream's 64 MiB each. JitArm64 emits farcode for every loadstore slow path, which grows
+  // ~1.4-1.8x faster than near code on real PowerPC binaries, so give each far region 5/8 of its
+  // half and each near region 3/8 (12 MiB near + 20 MiB far per half at the 64 MiB default).
+  const size_t HALF_CODE_SIZE = m_code_size / 2;
+  const size_t NEAR_CODE_SIZE = ((HALF_CODE_SIZE / 8) * 3) & ~size_t{3};
+  const size_t FAR_CODE_SIZE = (HALF_CODE_SIZE - NEAR_CODE_SIZE) & ~size_t{3};
   const size_t TOTAL_CODE_SIZE = NEAR_CODE_SIZE * 2 + FAR_CODE_SIZE * 2;
 
   // We want the regions to be laid out in this order in memory:
