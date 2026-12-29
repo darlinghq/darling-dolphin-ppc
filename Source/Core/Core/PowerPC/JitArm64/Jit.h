@@ -419,7 +419,7 @@ protected:
   u8* m_near_code_end = nullptr;
   bool m_near_code_write_failed = false;
 
-  // The code space, split into four regions (the near code space is half of it)
+  // The code space, split into four regions (two near, two far)
   const size_t m_code_size;
   // What the asm routines take at the start of m_near_code_1 and m_far_code_1
   size_t m_routines_near_size = 0;
