@@ -51,6 +51,9 @@ void JitArm64::bcx(UGeckoInstruction inst)
   INSTRUCTION_START
   JITDISABLE(bJITBranchOff);
 
+  const bool conditional =
+      (inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || (inst.BO & BO_DONT_CHECK_CONDITION) == 0;
+
   Arm64GPRCache::ScopedARM64Reg WA = ARM64Reg::INVALID_REG;
   if ((inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || inst.LK ||
       js.op->branchAction != PPCAnalyst::BranchAction::Follow)
@@ -112,8 +115,13 @@ void JitArm64::bcx(UGeckoInstruction inst)
       return;
     }
 
-    gpr.Flush(FlushMode::MaintainState, WB);
-    fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
+    // An unconditional branch ends the block here (the analyzer stops at it unless it followed it),
+    // and nothing is compiled after it. The register caches are not reset when the next block is
+    // compiled, so a state that is only maintained would be inherited by that block as registers it
+    // never loaded. Only a branch that can fall through keeps the state for the code after it.
+    const FlushMode flush_mode = conditional ? FlushMode::MaintainState : FlushMode::Full;
+    gpr.Flush(flush_mode, WB);
+    fpr.Flush(flush_mode, ARM64Reg::INVALID_REG);
 
       WriteExit(js.op->branchTo, inst.LK, js.compilerPC + 4, WA);
 

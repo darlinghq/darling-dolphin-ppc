@@ -101,6 +101,11 @@ target_link_libraries(dolphin-ppc-analyst-test PRIVATE dolphin-ppc)
 set_target_properties(dolphin-ppc-analyst-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 add_test(NAME analyst COMMAND dolphin-ppc-analyst-test)
 
+add_executable(dolphin-ppc-coldbranch-test ColdBranchTest.cpp)
+target_link_libraries(dolphin-ppc-coldbranch-test PRIVATE dolphin-ppc)
+set_target_properties(dolphin-ppc-coldbranch-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+add_test(NAME coldbranch COMMAND dolphin-ppc-coldbranch-test)
+
 add_executable(dolphin-ppc-invalidation-test InvalidationTest.cpp)
 target_link_libraries(dolphin-ppc-invalidation-test PRIVATE dolphin-ppc Threads::Threads)
 set_target_properties(dolphin-ppc-invalidation-test PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
